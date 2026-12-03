@@ -51,10 +51,6 @@ Le dépôt CyNNL est actuellement privé ; la compilation nécessite son accès 
 
 CyNNL 0.2 est incompatible. Les commandes de récupération ci-dessous nécessitent que le commit 0.3 épinglé soit accessible à distance. En attendant sa publication, pointez `CYNNL_DIR` vers un checkout local CyNNL 0.3 ou utilisez un paquet 0.3 installé ; la CI distante reste dépendante de cette publication.
 
-CyNNL 0.2 est incompatible. Les commandes de récupération ci-dessous nécessitent que le commit 0.3 épinglé soit accessible à distance. En attendant sa publication, pointez `CYNNL_DIR` vers un checkout local CyNNL 0.3 ou utilisez un paquet 0.3 installé ; la CI distante reste dépendante de cette publication.
-
-Le dépôt CyNNL est actuellement privé ; la compilation nécessite son accès ou un paquet CyNNL 0.3 installé. GitHub Actions nécessite un secret de dépôt `CYNNL_TOKEN` disposant d’un accès en lecture à cette dépendance.
-
 L’exécution GPU nécessite un périphérique Vulkan 1.3 et un pilote compatible. CyNNL fournit le compilateur Slang, les en-têtes Vulkan et volk lors de la configuration. Les backends accélérés optionnels nécessitent les fonctions matérielles correspondantes.
 
 Téléchargez ou clonez le dépôt complet pour lire le manuel : ouvrez `Documentation/Documentation.html` avec son dossier `DocData/` adjacent. Le lecteur de fichiers de GitHub affiche le code HTML au lieu d’exécuter ce manuel.

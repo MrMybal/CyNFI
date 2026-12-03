@@ -51,10 +51,6 @@ CyNNL is currently a private repository; source builds require access to it or a
 
 CyNNL 0.2 is incompatible. The clone instructions below require the pinned 0.3 commit to be available remotely. Until it is published, point `CYNNL_DIR` at a local CyNNL 0.3 checkout or use an installed 0.3 package; remote CI remains dependent on that publication.
 
-CyNNL 0.2 is incompatible. The clone instructions below require the pinned 0.3 commit to be available remotely. Until it is published, point `CYNNL_DIR` at a local CyNNL 0.3 checkout or use an installed 0.3 package; remote CI remains dependent on that publication.
-
-CyNNL is currently a private repository; source builds require access to it or an installed CyNNL 0.3 package. GitHub Actions needs a `CYNNL_TOKEN` repository secret with read access to that dependency.
-
 For GPU execution, use a Vulkan 1.3 device and compatible driver. CyNNL supplies the Slang compiler, Vulkan headers and volk during configuration. Optional accelerated backends require their corresponding device features.
 
 Download or clone the full repository to read the manual: open `Documentation/Documentation.html` with its adjacent `DocData/` directory. GitHub's file viewer displays HTML source rather than running this reader.
