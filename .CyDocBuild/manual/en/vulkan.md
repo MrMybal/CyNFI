@@ -1,0 +1,35 @@
+---
+id: vulkan
+title: Vulkan integration
+description: Record synthesis into host-owned command buffers.
+section: Integration
+order: 4
+revision: 1
+parent: pipeline
+---
+
+## Ownership and buffers {#ownership}
+
+Include `<cynfi/vk/session.hpp>` and link `cynfi::vk`. Create a `cynfi::vk::VkNfiSession` with `create(ctx, info)`. The session keeps a shared CyNNL `VkContext` but never owns the host device or queue. Keep those objects valid until GPU work has completed and the session is destroyed.
+
+`VkFrameInputs` uses non-owning storage-buffer slices for the [same layouts as the CPU](doc:pipeline#inputs). Supply `VK_BUFFER_USAGE_STORAGE_BUFFER_BIT`, sufficient size, and offsets aligned to `minStorageBufferOffsetAlignment`. The host owns allocations, resource lifetime, command-buffer submission and external synchronization. Timestamp readbacks and model transfers may need additional transfer usage.
+
+## Recording {#recording}
+
+1. Create a session with the frame dimensions, pipeline config and requested backend.
+2. For neural reconstruction, upload a compatible package with `uploadModelPackage(queue, cmdPool, pkg)`. Upload helpers perform a synchronous transfer.
+3. Record `recordPrepareFlow(cmd, inputs)` once per pair.
+4. Record `recordSynthesizeFrame(cmd, inputs, request, outColor)` for each desired fraction, checking every returned status.
+5. Submit and wait using the host's normal synchronization before reusing or freeing resources.
+
+`recordGenerateFrame()` combines preparation and synthesis for one output. `recordGenerateMultiFrame()` does the same for ×2/×3/×4, with one output slice per generated frame. On an error, a command buffer may contain earlier passes: discard it rather than submitting partial work.
+
+When `maxFramesInFlight > 0`, call `beginFrame(slot)` only after the previous GPU work using that slot completes. This recycles descriptor pools when push descriptors are unavailable. A zero value retains implicit recycling and is appropriate only with few frames in flight.
+
+## Backends and timing {#backends}
+
+`Auto`, `Analytical`, `GpuFp16`, `GpuDp4a`, `GpuCoopMat` and `GpuCoopVec` are GPU-session choices. Support varies by device. FP16/DP4a/CoopVec use CyNNL's inline inference bindings; CoopMat uses a CyNFI cooperative-matrix kernel. Check creation/setBackend status and `activeBackend()` rather than assuming a requested path was selected.
+
+`VkStageTimestampSlots` reserves eight timestamps: flow, warp, blend and UI each use two slots. Read results after the work completes. Synchronous diagnostics such as `readLastSceneCutStats()` are for inspection and can stall a real-time loop.
+
+Run the Vulkan test executable with `--validation` on your target GPU. A successful shader build does not verify driver behavior or application synchronization.

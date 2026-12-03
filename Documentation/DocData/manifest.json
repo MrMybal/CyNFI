@@ -1,0 +1,1113 @@
+{
+  "schemaVersion": 1,
+  "name": "CyNFI — Cy Neural Frame Interpolation",
+  "version": "0.1.0",
+  "defaultLocale": "en",
+  "locales": [
+    {
+      "code": "en",
+      "label": "English"
+    },
+    {
+      "code": "fr",
+      "label": "Français"
+    }
+  ],
+  "aliases": {},
+  "pages": [
+    {
+      "id": "build",
+      "title": "Build and integrate",
+      "description": "Configure CPU or Vulkan and select the CMake targets.",
+      "section": "Getting started",
+      "order": 1,
+      "revision": "1",
+      "parent": "overview",
+      "locale": "en",
+      "html": "<h2 id=\"requirements\">Requirements<a class=\"heading-anchor\" href=\"#/en/build/requirements\" aria-label=\"Link to Requirements\">#</a></h2><p>Use CMake 3.24+, Ninja, a C++20 compiler and CyNNL 0.3.x. Windows needs an x64 Visual Studio developer shell for MSVC. Linux needs a C++20 toolchain. Initial configuration downloads doctest for tests and Vulkan/Slang dependencies for the GPU build. Windows and Linux are CI targets; other platforms need separate validation.</p>\n<h2 id=\"cpu-build\">CPU build<a class=\"heading-anchor\" href=\"#/en/build/cpu-build\" aria-label=\"Link to CPU build\">#</a></h2><p>The CyNNL repository is currently private. Obtain source access or use an installed CyNNL 0.3 package as described below. GitHub Actions uses the <code>CYNNL_TOKEN</code> repository secret for access to this dependency.</p>\n<p>CyNNL 0.2 is incompatible. These clone commands require the pinned 0.3 commit to be available remotely. Until it is published, use a local CyNNL 0.3 checkout through <code>CYNNL_DIR</code> or an installed 0.3 package. Remote CI depends on that publication.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNNL.git</span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token function\">git</span> <span class=\"token parameter variable\">-C</span> CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580</span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNFI.git</span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token builtin class-name\">cd</span> CyNFI</span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cmake <span class=\"token parameter variable\">--preset</span> cpu-release <span class=\"token parameter variable\">-DCYNNL_DIR</span><span class=\"token operator\">=</span><span class=\"token punctuation\">..</span>/CyNNL</span><span class=\"code-line\" id=\"L6\" data-line=\"6\">cmake <span class=\"token parameter variable\">--build</span> <span class=\"token parameter variable\">--preset</span> cpu-release <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">ctest <span class=\"token parameter variable\">--preset</span> cpu-release</span></code></pre></div><p><code>cpu-debug</code> selects a debug configuration. CPU-only compilation needs no Vulkan SDK or GPU. Executable paths use <code>.exe</code> on Windows.</p>\n<h2 id=\"gpu-build\">Vulkan build<a class=\"heading-anchor\" href=\"#/en/build/gpu-build\" aria-label=\"Link to Vulkan build\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">--preset</span> vk-release <span class=\"token parameter variable\">-DCYNNL_DIR</span><span class=\"token operator\">=</span><span class=\"token punctuation\">..</span>/CyNNL</span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> <span class=\"token parameter variable\">--preset</span> vk-release <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\">./build/vk-release/tests/vulkan/cynfi-tests-vulkan <span class=\"token parameter variable\">--validation</span></span><span class=\"code-line\" id=\"code-2-L4\" data-line=\"4\">./build/vk-release/cynfi-train <span class=\"token parameter variable\">--backend</span> gpu <span class=\"token parameter variable\">--mode</span> both <span class=\"token parameter variable\">--preset</span> balanced <span class=\"token parameter variable\">--epochs</span> <span class=\"token number\">35</span> <span class=\"token parameter variable\">--seqs</span> <span class=\"token number\">6</span> --val-seqs <span class=\"token number\">2</span> <span class=\"token parameter variable\">--width</span> <span class=\"token number\">256</span> <span class=\"token parameter variable\">--height</span> <span class=\"token number\">144</span> <span class=\"token parameter variable\">--out</span> build/model.cynfi</span></code></pre></div><p>The runtime needs Vulkan 1.3 and the features used by the selected backend. CyNNL resolves Slang and Vulkan dependencies. <code>--validation</code> also needs the Khronos validation layer. Build-only hosted CI cannot establish runtime GPU compatibility.</p>\n<h2 id=\"targets\">CMake integration<a class=\"heading-anchor\" href=\"#/en/build/targets\" aria-label=\"Link to CMake integration\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNFI_ENABLE_VULKAN <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span><span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\"><span class=\"token keyword\">add_subdirectory</span><span class=\"token punctuation\">(</span>external/CyNFI<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\"><span class=\"token keyword\">add_executable</span><span class=\"token punctuation\">(</span>my-app main.cpp<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L4\" data-line=\"4\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my-app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">cynfi::core</span><span class=\"token punctuation\">)</span></span></code></pre></div><p>Set <code>CYNNL_DIR</code> to the CyNNL 0.3 source directory, or select <code>CYNFI_USE_INSTALLED_CYNNL=ON</code> and configure <code>CMAKE_PREFIX_PATH</code> for an installed package. If the parent already defines <code>cynnl::core</code>, CyNFI reuses it.</p>\n<table>\n<thead>\n<tr>\n<th>Target</th>\n<th>Purpose</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>cynfi::core</code></td>\n<td>CPU sessions, flow, warp, model serialization</td>\n</tr>\n<tr>\n<td><code>cynfi::train</code></td>\n<td>Training; links the core and optional GPU implementation</td>\n</tr>\n<tr>\n<td><code>cynfi::vk</code></td>\n<td>Optional Vulkan session; also requires <code>cynnl::vk</code></td>\n</tr>\n<tr>\n<td><code>cynfi-train</code></td>\n<td>Command-line trainer</td>\n</tr>\n<tr>\n<td><code>cynfi-tests-cpu</code>, <code>cynfi-tests-vulkan</code></td>\n<td>CPU tests and optional GPU parity tests</td>\n</tr>\n<tr>\n<td><code>cynfi-bench</code></td>\n<td>Optional Vulkan benchmark</td>\n</tr>\n</tbody></table>\n<p>Top-level builds enable tests, CLI and benchmarks by default; as a subdirectory these default to off. <code>CYNFI_ENABLE_VULKAN</code> defaults to on in either case. Override <code>CYNFI_BUILD_TESTS</code>, <code>CYNFI_BUILD_CLI</code> and <code>CYNFI_BUILD_BENCHMARKS</code> as needed.</p>\n",
+      "text": "Requirements # Use CMake 3.24+, Ninja, a C++20 compiler and CyNNL 0.3.x. Windows needs an x64 Visual Studio developer shell for MSVC. Linux needs a C++20 toolchain. Initial configuration downloads doctest for tests and Vulkan/Slang dependencies for the GPU build. Windows and Linux are CI targets; other platforms need separate validation. CPU build # The CyNNL repository is currently private. Obtain source access or use an installed CyNNL 0.3 package as described below. GitHub Actions uses the CYNNL_TOKEN repository secret for access to this dependency. CyNNL 0.2 is incompatible. These clone commands require the pinned 0.3 commit to be available remotely. Until it is published, use a local CyNNL 0.3 checkout through CYNNL_DIR or an installed 0.3 package. Remote CI depends on that publication. sh Copy git clone https://github.com/MrMybal/CyNNL.git git -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580 git clone https://github.com/MrMybal/CyNFI.git cd CyNFI cmake --preset cpu-release -DCYNNL_DIR = .. /CyNNL cmake --build --preset cpu-release --parallel ctest --preset cpu-release cpu-debug selects a debug configuration. CPU-only compilation needs no Vulkan SDK or GPU. Executable paths use .exe on Windows. Vulkan build # sh Copy cmake --preset vk-release -DCYNNL_DIR = .. /CyNNL cmake --build --preset vk-release --parallel ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation ./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi The runtime needs Vulkan 1.3 and the features used by the selected backend. CyNNL resolves Slang and Vulkan dependencies. --validation also needs the Khronos validation layer. Build-only hosted CI cannot establish runtime GPU compatibility. CMake integration # cmake Copy set ( CYNFI_ENABLE_VULKAN OFF CACHE BOOL \"\" ) add_subdirectory ( external/CyNFI ) add_executable ( my-app main.cpp ) target_link_libraries ( my-app PRIVATE cynfi::core ) Set CYNNL_DIR to the CyNNL 0.3 source directory, or select CYNFI_USE_INSTALLED_CYNNL=ON and configure CMAKE_PREFIX_PATH for an installed package. If the parent already defines cynnl::core , CyNFI reuses it. Target Purpose cynfi::core CPU sessions, flow, warp, model serialization cynfi::train Training; links the core and optional GPU implementation cynfi::vk Optional Vulkan session; also requires cynnl::vk cynfi-train Command-line trainer cynfi-tests-cpu , cynfi-tests-vulkan CPU tests and optional GPU parity tests cynfi-bench Optional Vulkan benchmark Top-level builds enable tests, CLI and benchmarks by default; as a subdirectory these default to off. CYNFI_ENABLE_VULKAN defaults to on in either case. Override CYNFI_BUILD_TESTS , CYNFI_BUILD_CLI and CYNFI_BUILD_BENCHMARKS as needed. git clone https://github.com/MrMybal/CyNNL.git git -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580 git clone https://github.com/MrMybal/CyNFI.git cd CyNFI cmake --preset cpu-release -DCYNNL_DIR=../CyNNL cmake --build --preset cpu-release --parallel ctest --preset cpu-release cmake --preset vk-release -DCYNNL_DIR=../CyNNL cmake --build --preset vk-release --parallel ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation ./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi set(CYNFI_ENABLE_VULKAN OFF CACHE BOOL \"\") add_subdirectory(external/CyNFI) add_executable(my-app main.cpp) target_link_libraries(my-app PRIVATE cynfi::core)",
+      "headings": [
+        {
+          "id": "requirements",
+          "text": "Requirements",
+          "level": 2
+        },
+        {
+          "id": "cpu-build",
+          "text": "CPU build",
+          "level": 2
+        },
+        {
+          "id": "gpu-build",
+          "text": "Vulkan build",
+          "level": 2
+        },
+        {
+          "id": "targets",
+          "text": "CMake integration",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-2-L4",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3",
+        "code-3-L4"
+      ],
+      "searchSections": [
+        {
+          "anchor": "requirements",
+          "start": 15,
+          "end": 339
+        },
+        {
+          "anchor": "cpu-build",
+          "start": 352,
+          "end": 1228
+        },
+        {
+          "anchor": "gpu-build",
+          "start": 1244,
+          "end": 1809
+        },
+        {
+          "anchor": "targets",
+          "start": 1830,
+          "end": 2803
+        }
+      ],
+      "languages": [
+        "bash",
+        "cmake"
+      ],
+      "code": "git clone https://github.com/MrMybal/CyNNL.git\ngit -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580\ngit clone https://github.com/MrMybal/CyNFI.git\ncd CyNFI\ncmake --preset cpu-release -DCYNNL_DIR=../CyNNL\ncmake --build --preset cpu-release --parallel\nctest --preset cpu-release\ncmake --preset vk-release -DCYNNL_DIR=../CyNNL\ncmake --build --preset vk-release --parallel\n./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation\n./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi\nset(CYNFI_ENABLE_VULKAN OFF CACHE BOOL \"\")\nadd_subdirectory(external/CyNFI)\nadd_executable(my-app main.cpp)\ntarget_link_libraries(my-app PRIVATE cynfi::core)",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "cpu",
+      "title": "CPU integration",
+      "description": "Create a session, generate frames and reuse streaming data.",
+      "section": "Integration",
+      "order": 3,
+      "revision": "1",
+      "parent": "pipeline",
+      "locale": "en",
+      "html": "<h2 id=\"example\">First analytical frame<a class=\"heading-anchor\" href=\"#/en/cpu/example\" aria-label=\"Link to First analytical frame\">#</a></h2><p>Include <code>&lt;cynfi/core/session.hpp&gt;</code> and link <code>cynfi::core</code>. This complete program generates 2304 pixels from a constant-color pair. The analytical backend needs no trained network.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cynfi/core/session.hpp></span></span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;iostream></span></span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;utility></span></span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;vector></span></span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\"> </span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">int</span> <span class=\"token function\">main</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">    cynfi<span class=\"token double-colon punctuation\">::</span>CpuNfiSessionCreateInfo info<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">    info<span class=\"token punctuation\">.</span>backend <span class=\"token operator\">=</span> cynfi<span class=\"token double-colon punctuation\">::</span>Backend<span class=\"token double-colon punctuation\">::</span>Analytical<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    <span class=\"token keyword\">auto</span> result <span class=\"token operator\">=</span> cynfi<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">CpuNfiSession</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">create</span><span class=\"token punctuation\">(</span>info<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L10\" data-line=\"10\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>result<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L11\" data-line=\"11\">        std<span class=\"token double-colon punctuation\">::</span>cerr <span class=\"token operator\">&lt;&lt;</span> result<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">.</span>message <span class=\"token operator\">&lt;&lt;</span> <span class=\"token char\">'\\n'</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L12\" data-line=\"12\">        <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L13\" data-line=\"13\">    <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"L14\" data-line=\"14\">    <span class=\"token keyword\">auto</span> session <span class=\"token operator\">=</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">move</span><span class=\"token punctuation\">(</span>result<span class=\"token punctuation\">)</span><span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L15\" data-line=\"15\">    <span class=\"token keyword\">constexpr</span> <span class=\"token keyword\">unsigned</span> width <span class=\"token operator\">=</span> <span class=\"token number\">64</span><span class=\"token punctuation\">,</span> height <span class=\"token operator\">=</span> <span class=\"token number\">36</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L16\" data-line=\"16\">    std<span class=\"token double-colon punctuation\">::</span>vector<span class=\"token operator\">&lt;</span>cynfi<span class=\"token double-colon punctuation\">::</span>Float4<span class=\"token operator\">></span> <span class=\"token function\">first</span><span class=\"token punctuation\">(</span>width <span class=\"token operator\">*</span> height<span class=\"token punctuation\">,</span> <span class=\"token punctuation\">{</span><span class=\"token number\">0.2f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.4f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.6f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1.0f</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L17\" data-line=\"17\">    <span class=\"token keyword\">auto</span> second <span class=\"token operator\">=</span> first<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L18\" data-line=\"18\">    std<span class=\"token double-colon punctuation\">::</span>vector<span class=\"token operator\">&lt;</span>cynfi<span class=\"token double-colon punctuation\">::</span>Float4<span class=\"token operator\">></span> <span class=\"token function\">output</span><span class=\"token punctuation\">(</span>width <span class=\"token operator\">*</span> height<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L19\" data-line=\"19\">    cynfi<span class=\"token double-colon punctuation\">::</span>CpuFrameInputs inputs<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L20\" data-line=\"20\">    inputs<span class=\"token punctuation\">.</span>width <span class=\"token operator\">=</span> width<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L21\" data-line=\"21\">    inputs<span class=\"token punctuation\">.</span>height <span class=\"token operator\">=</span> height<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L22\" data-line=\"22\">    inputs<span class=\"token punctuation\">.</span>color0 <span class=\"token operator\">=</span> first<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L23\" data-line=\"23\">    inputs<span class=\"token punctuation\">.</span>color1 <span class=\"token operator\">=</span> second<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L24\" data-line=\"24\">    cynfi<span class=\"token double-colon punctuation\">::</span>FrameGenerateRequest request<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L25\" data-line=\"25\">    request<span class=\"token punctuation\">.</span>mode <span class=\"token operator\">=</span> cynfi<span class=\"token double-colon punctuation\">::</span>GenerationMode<span class=\"token double-colon punctuation\">::</span>Interpolation<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L26\" data-line=\"26\">    request<span class=\"token punctuation\">.</span>fraction <span class=\"token operator\">=</span> <span class=\"token number\">0.5f</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L27\" data-line=\"27\">    cynfi<span class=\"token double-colon punctuation\">::</span>FrameGenerateDiagnostics diagnostics<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L28\" data-line=\"28\">    <span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">generateFrame</span><span class=\"token punctuation\">(</span>inputs<span class=\"token punctuation\">,</span> request<span class=\"token punctuation\">,</span> output<span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>diagnostics<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L29\" data-line=\"29\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>status<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L30\" data-line=\"30\">        std<span class=\"token double-colon punctuation\">::</span>cerr <span class=\"token operator\">&lt;&lt;</span> status<span class=\"token punctuation\">.</span>message <span class=\"token operator\">&lt;&lt;</span> <span class=\"token char\">'\\n'</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L31\" data-line=\"31\">        <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L32\" data-line=\"32\">    <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"L33\" data-line=\"33\">    std<span class=\"token double-colon punctuation\">::</span>cout <span class=\"token operator\">&lt;&lt;</span> output<span class=\"token punctuation\">.</span><span class=\"token function\">size</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token operator\">&lt;&lt;</span> <span class=\"token string\">\" pixels generated\\n\"</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L34\" data-line=\"34\"><span class=\"token punctuation\">}</span></span></code></pre></div><p>Check every <code>Result</code> or <code>Status</code> before reading its value. Error text is in <code>status.message</code> or <code>result.status().message</code>.</p>\n<h2 id=\"api\">Public session operations<a class=\"heading-anchor\" href=\"#/en/cpu/api\" aria-label=\"Link to Public session operations\">#</a></h2><table>\n<thead>\n<tr>\n<th>Operation</th>\n<th>Usage</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CpuNfiSession::create(info)</code></td>\n<td>Create from <code>CpuNfiSessionCreateInfo</code> and pipeline configuration</td>\n</tr>\n<tr>\n<td><code>createFromModel(pkg, backend, useEmaWeights)</code></td>\n<td>Create using a loaded model package</td>\n</tr>\n<tr>\n<td><code>setInterpNetwork(net)</code>, <code>setExtrapNetwork(net)</code></td>\n<td>Install compatible CyNNL networks by value</td>\n</tr>\n<tr>\n<td><code>setBackend(backend)</code></td>\n<td>Select Auto, Analytical, CpuFp32, CpuFp16 or CpuDp4a; GPU choices are rejected</td>\n</tr>\n<tr>\n<td><code>generateFrame(inputs, request, output, diagnostics)</code></td>\n<td>Write one frame into a caller-owned output span</td>\n</tr>\n<tr>\n<td><code>generateMultiFrame(inputs, mode, multiplier, outputs, diagnostics)</code></td>\n<td>Fill a vector of generated frames, preparing flow once</td>\n</tr>\n</tbody></table>\n<p><code>Auto</code> chooses the CPU FP32 neural path when the needed network exists; missing networks use analytical reconstruction. Inspect <code>FrameGenerateDiagnostics::activeBackend</code>, <code>usedSceneCutFallback</code> and <code>usedExtrapGuardrail</code> to understand actual processing.</p>\n<h2 id=\"streaming\">Streaming and lifetime<a class=\"heading-anchor\" href=\"#/en/cpu/streaming\" aria-label=\"Link to Streaming and lifetime\">#</a></h2><p>Input spans are non-owning: keep their arrays alive throughout the call. A session owns scratch buffers and networks; use separate sessions for concurrent processing. Set nonzero <code>frameId0/1</code> to stable IDs for image content. When the old I1 becomes the next I0, reuse its ID so the session can reuse its luminance pyramid. Never reuse an ID for modified pixels.</p>\n<p>Use <a href=\"#/en/pipeline/inputs\">the input contract</a> for motion, depth and HUD conventions and <a href=\"#/en/models/loading\">model loading</a> to replace the analytical example with trained inference.</p>\n",
+      "text": "First analytical frame # Include <cynfi/core/session.hpp> and link cynfi::core . This complete program generates 2304 pixels from a constant-color pair. The analytical backend needs no trained network. cpp Copy # include <cynfi/core/session.hpp> # include <iostream> # include <utility> # include <vector> int main ( ) { cynfi :: CpuNfiSessionCreateInfo info ; info . backend = cynfi :: Backend :: Analytical ; auto result = cynfi :: CpuNfiSession :: create ( info ) ; if ( ! result . ok ( ) ) { std :: cerr << result . status ( ) . message << '\\n' ; return 1 ; } auto session = std :: move ( result ) . value ( ) ; constexpr unsigned width = 64 , height = 36 ; std :: vector < cynfi :: Float4 > first ( width * height , { 0.2f , 0.4f , 0.6f , 1.0f } ) ; auto second = first ; std :: vector < cynfi :: Float4 > output ( width * height ) ; cynfi :: CpuFrameInputs inputs ; inputs . width = width ; inputs . height = height ; inputs . color0 = first ; inputs . color1 = second ; cynfi :: FrameGenerateRequest request ; request . mode = cynfi :: GenerationMode :: Interpolation ; request . fraction = 0.5f ; cynfi :: FrameGenerateDiagnostics diagnostics ; auto status = session . generateFrame ( inputs , request , output , & diagnostics ) ; if ( ! status . ok ( ) ) { std :: cerr << status . message << '\\n' ; return 1 ; } std :: cout << output . size ( ) << \" pixels generated\\n\" ; } Check every Result or Status before reading its value. Error text is in status.message or result.status().message . Public session operations # Operation Usage CpuNfiSession::create(info) Create from CpuNfiSessionCreateInfo and pipeline configuration createFromModel(pkg, backend, useEmaWeights) Create using a loaded model package setInterpNetwork(net) , setExtrapNetwork(net) Install compatible CyNNL networks by value setBackend(backend) Select Auto, Analytical, CpuFp32, CpuFp16 or CpuDp4a; GPU choices are rejected generateFrame(inputs, request, output, diagnostics) Write one frame into a caller-owned output span generateMultiFrame(inputs, mode, multiplier, outputs, diagnostics) Fill a vector of generated frames, preparing flow once Auto chooses the CPU FP32 neural path when the needed network exists; missing networks use analytical reconstruction. Inspect FrameGenerateDiagnostics::activeBackend , usedSceneCutFallback and usedExtrapGuardrail to understand actual processing. Streaming and lifetime # Input spans are non-owning: keep their arrays alive throughout the call. A session owns scratch buffers and networks; use separate sessions for concurrent processing. Set nonzero frameId0/1 to stable IDs for image content. When the old I1 becomes the next I0, reuse its ID so the session can reuse its luminance pyramid. Never reuse an ID for modified pixels. Use the input contract for motion, depth and HUD conventions and model loading to replace the analytical example with trained inference. #include <cynfi/core/session.hpp> #include <iostream> #include <utility> #include <vector> int main() { cynfi::CpuNfiSessionCreateInfo info; info.backend = cynfi::Backend::Analytical; auto result = cynfi::CpuNfiSession::create(info); if (!result.ok()) { std::cerr << result.status().message << '\\n'; return 1; } auto session = std::move(result).value(); constexpr unsigned width = 64, height = 36; std::vector<cynfi::Float4> first(width * height, {0.2f, 0.4f, 0.6f, 1.0f}); auto second = first; std::vector<cynfi::Float4> output(width * height); cynfi::CpuFrameInputs inputs; inputs.width = width; inputs.height = height; inputs.color0 = first; inputs.color1 = second; cynfi::FrameGenerateRequest request; request.mode = cynfi::GenerationMode::Interpolation; request.fraction = 0.5f; cynfi::FrameGenerateDiagnostics diagnostics; auto status = session.generateFrame(inputs, request, output, &diagnostics); if (!status.ok()) { std::cerr << status.message << '\\n'; return 1; } std::cout << output.size() << \" pixels generated\\n\"; }",
+      "headings": [
+        {
+          "id": "example",
+          "text": "First analytical frame",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "Public session operations",
+          "level": 2
+        },
+        {
+          "id": "streaming",
+          "text": "Streaming and lifetime",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+        "L11",
+        "L12",
+        "L13",
+        "L14",
+        "L15",
+        "L16",
+        "L17",
+        "L18",
+        "L19",
+        "L20",
+        "L21",
+        "L22",
+        "L23",
+        "L24",
+        "L25",
+        "L26",
+        "L27",
+        "L28",
+        "L29",
+        "L30",
+        "L31",
+        "L32",
+        "L33",
+        "L34"
+      ],
+      "searchSections": [
+        {
+          "anchor": "example",
+          "start": 25,
+          "end": 1498
+        },
+        {
+          "anchor": "api",
+          "start": 1527,
+          "end": 2370
+        },
+        {
+          "anchor": "streaming",
+          "start": 2396,
+          "end": 2892
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "#include <cynfi/core/session.hpp>\n#include <iostream>\n#include <utility>\n#include <vector>\n\nint main() {\n    cynfi::CpuNfiSessionCreateInfo info;\n    info.backend = cynfi::Backend::Analytical;\n    auto result = cynfi::CpuNfiSession::create(info);\n    if (!result.ok()) {\n        std::cerr << result.status().message << '\\n';\n        return 1;\n    }\n    auto session = std::move(result).value();\n    constexpr unsigned width = 64, height = 36;\n    std::vector<cynfi::Float4> first(width * height, {0.2f, 0.4f, 0.6f, 1.0f});\n    auto second = first;\n    std::vector<cynfi::Float4> output(width * height);\n    cynfi::CpuFrameInputs inputs;\n    inputs.width = width;\n    inputs.height = height;\n    inputs.color0 = first;\n    inputs.color1 = second;\n    cynfi::FrameGenerateRequest request;\n    request.mode = cynfi::GenerationMode::Interpolation;\n    request.fraction = 0.5f;\n    cynfi::FrameGenerateDiagnostics diagnostics;\n    auto status = session.generateFrame(inputs, request, output, &diagnostics);\n    if (!status.ok()) {\n        std::cerr << status.message << '\\n';\n        return 1;\n    }\n    std::cout << output.size() << \" pixels generated\\n\";\n}",
+      "assets": [],
+      "links": [
+        "#/en/pipeline/inputs",
+        "#/en/models/loading"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "models",
+      "title": "Model packages",
+      "description": "Load, save and validate the versioned .cynfi format.",
+      "section": "Reference",
+      "order": 6,
+      "revision": "1",
+      "parent": "overview",
+      "locale": "en",
+      "html": "<h2 id=\"loading\">Load and save<a class=\"heading-anchor\" href=\"#/en/models/loading\" aria-label=\"Link to Load and save\">#</a></h2><p>Include <code>&lt;cynfi/core/format.hpp&gt;</code>. <code>loadCynfiFile(path)</code> returns <code>Result&lt;NfiModelPackage&gt;</code>; check it before moving the package to <code>CpuNfiSession::createFromModel()</code>. <code>saveCynfiFile(pkg, path)</code> returns <code>Status</code>. In-memory equivalents are <code>deserializeCynfiModel(bytes)</code> and <code>serializeCynfiModel(pkg)</code>.</p>\n<p><code>NfiModelPackage</code> contains <code>config</code> and optional interpolation/extrapolation <code>cynnl::CpuNetwork</code> instances. The network contract is 32 inputs, 10 outputs, identity encoding and one network; validation also checks topology compatibility. Use <code>makeNfiNetworkConfig(preset)</code> rather than constructing an unrelated network. Neural backend selection does not supply trained weights.</p>\n<p>For Vulkan, create the session with the desired configuration and upload with <code>uploadModelPackage()</code>. Keep the model configuration and session configuration consistent.</p>\n<h2 id=\"format\">Binary layout<a class=\"heading-anchor\" href=\"#/en/models/format\" aria-label=\"Link to Binary layout\">#</a></h2><p>The writer emits format v2; the reader also accepts v1. Fields are little-endian. The header occupies 64 bytes and identifies version, flags, preset, dimensions, section count, total size and header/payload CRC32 checksums. Section table entries occupy 32 bytes; section payloads are aligned to 64 bytes.</p>\n<table>\n<thead>\n<tr>\n<th>Section</th>\n<th>Contents</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CONF</code></td>\n<td>Pipeline configuration, 60 bytes serialized field by field; booleans stored as u32 0/1</td>\n</tr>\n<tr>\n<td><code>NINT</code></td>\n<td>Optional serialized CyNNL interpolation network</td>\n</tr>\n<tr>\n<td><code>NEXT</code></td>\n<td>Optional serialized CyNNL extrapolation network</td>\n</tr>\n</tbody></table>\n<p>V1 stores the configuration as a raw structure; the compatibility reader uses the low byte of each boolean. Do not write host structures directly when producing v2 files.</p>\n<h2 id=\"validation\">Validation and failures<a class=\"heading-anchor\" href=\"#/en/models/validation\" aria-label=\"Link to Validation and failures\">#</a></h2><p>The loader checks section bounds, CRC32, duplicate/unknown tags, flags and preset consistency, configuration ranges and network compatibility. One to three sections are accepted; a valid configuration is required even for an analytical-only package. The writer applies the same configuration/network constraints.</p>\n<p>Handle failed results as errors; do not continue with a partially parsed package. CRC32 detects corruption and is not an authenticity signature. Exchange models only through trusted channels and retain the original file when diagnosing failures.</p>\n",
+      "text": "Load and save # Include <cynfi/core/format.hpp> . loadCynfiFile(path) returns Result<NfiModelPackage> ; check it before moving the package to CpuNfiSession::createFromModel() . saveCynfiFile(pkg, path) returns Status . In-memory equivalents are deserializeCynfiModel(bytes) and serializeCynfiModel(pkg) . NfiModelPackage contains config and optional interpolation/extrapolation cynnl::CpuNetwork instances. The network contract is 32 inputs, 10 outputs, identity encoding and one network; validation also checks topology compatibility. Use makeNfiNetworkConfig(preset) rather than constructing an unrelated network. Neural backend selection does not supply trained weights. For Vulkan, create the session with the desired configuration and upload with uploadModelPackage() . Keep the model configuration and session configuration consistent. Binary layout # The writer emits format v2; the reader also accepts v1. Fields are little-endian. The header occupies 64 bytes and identifies version, flags, preset, dimensions, section count, total size and header/payload CRC32 checksums. Section table entries occupy 32 bytes; section payloads are aligned to 64 bytes. Section Contents CONF Pipeline configuration, 60 bytes serialized field by field; booleans stored as u32 0/1 NINT Optional serialized CyNNL interpolation network NEXT Optional serialized CyNNL extrapolation network V1 stores the configuration as a raw structure; the compatibility reader uses the low byte of each boolean. Do not write host structures directly when producing v2 files. Validation and failures # The loader checks section bounds, CRC32, duplicate/unknown tags, flags and preset consistency, configuration ranges and network compatibility. One to three sections are accepted; a valid configuration is required even for an analytical-only package. The writer applies the same configuration/network constraints. Handle failed results as errors; do not continue with a partially parsed package. CRC32 detects corruption and is not an authenticity signature. Exchange models only through trusted channels and retain the original file when diagnosing failures.",
+      "headings": [
+        {
+          "id": "loading",
+          "text": "Load and save",
+          "level": 2
+        },
+        {
+          "id": "format",
+          "text": "Binary layout",
+          "level": 2
+        },
+        {
+          "id": "validation",
+          "text": "Validation and failures",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "loading",
+          "start": 16,
+          "end": 841
+        },
+        {
+          "anchor": "format",
+          "start": 858,
+          "end": 1548
+        },
+        {
+          "anchor": "validation",
+          "start": 1575,
+          "end": 2133
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "overview",
+      "title": "CyNFI",
+      "description": "Choose interpolation, extrapolation and your integration path.",
+      "section": "Guides",
+      "order": 0,
+      "revision": "1",
+      "locale": "en",
+      "html": "<h2 id=\"start\">Start here<a class=\"heading-anchor\" href=\"#/en/overview/start\" aria-label=\"Link to Start here\">#</a></h2><p>CyNFI 0.1.0 is a C++20 library for frame generation, built on CyNNL 0.3.x. It has a pure CPU path and an optional Vulkan 1.3/Slang path. The source distribution includes a synthetic scene, a trainer and a benchmark. It does not include a pretrained model or a graphical application.</p>\n<ol>\n<li><a href=\"#/en/build/cpu-build\">Build the library</a>.</li>\n<li><a href=\"#/en/cpu/example\">Generate your first CPU frame</a> with the analytical backend.</li>\n<li><a href=\"#/en/pipeline/inputs\">Prepare engine inputs</a> and integrate <a href=\"#/en/vulkan/recording\">Vulkan recording</a> when needed.</li>\n<li><a href=\"#/en/training/train\">Train a model</a> and <a href=\"#/en/models/loading\">save or load it</a>.</li>\n</ol>\n<h2 id=\"modes\">Choose a mode<a class=\"heading-anchor\" href=\"#/en/overview/modes\" aria-label=\"Link to Choose a mode\">#</a></h2><table>\n<thead>\n<tr>\n<th>Mode</th>\n<th>Required images</th>\n<th>Meaning of fraction</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Interpolation</td>\n<td>Earlier I0 and later I1</td>\n<td><code>t</code> between 0 and 1</td>\n</tr>\n<tr>\n<td>Extrapolation</td>\n<td>Two latest images I0 and I1</td>\n<td><code>dt</code> after I1, clamped to 0 through 1.5</td>\n</tr>\n</tbody></table>\n<p>×2 produces one generated frame, ×3 two, and ×4 three. <code>multiplierFractions()</code> returns 0.5; 1/3 and 2/3; or 0.25, 0.5 and 0.75. The multi-frame APIs reuse flow preparation for one image pair.</p>\n<p>Interpolation needs the later frame. Extrapolation avoids waiting for it, but compute time and prediction artifacts remain. Evaluate quality and latency with your actual content.</p>\n<h2 id=\"reading\">Read the manual<a class=\"heading-anchor\" href=\"#/en/overview/reading\" aria-label=\"Link to Read the manual\">#</a></h2><p>Use the tree to browse, search to find a function, and the language selector to switch between complete English and French editions. The same page IDs and section anchors work in both languages. The HTML reader works locally with its complete <code>DocData/</code> directory; it needs no web server. The library uses the MIT license; dependency notices accompany the export.</p>\n",
+      "text": "Start here # CyNFI 0.1.0 is a C++20 library for frame generation, built on CyNNL 0.3.x. It has a pure CPU path and an optional Vulkan 1.3/Slang path. The source distribution includes a synthetic scene, a trainer and a benchmark. It does not include a pretrained model or a graphical application. Build the library . Generate your first CPU frame with the analytical backend. Prepare engine inputs and integrate Vulkan recording when needed. Train a model and save or load it . Choose a mode # Mode Required images Meaning of fraction Interpolation Earlier I0 and later I1 t between 0 and 1 Extrapolation Two latest images I0 and I1 dt after I1, clamped to 0 through 1.5 ×2 produces one generated frame, ×3 two, and ×4 three. multiplierFractions() returns 0.5; 1/3 and 2/3; or 0.25, 0.5 and 0.75. The multi-frame APIs reuse flow preparation for one image pair. Interpolation needs the later frame. Extrapolation avoids waiting for it, but compute time and prediction artifacts remain. Evaluate quality and latency with your actual content. Read the manual # Use the tree to browse, search to find a function, and the language selector to switch between complete English and French editions. The same page IDs and section anchors work in both languages. The HTML reader works locally with its complete DocData/ directory; it needs no web server. The library uses the MIT license; dependency notices accompany the export.",
+      "headings": [
+        {
+          "id": "start",
+          "text": "Start here",
+          "level": 2
+        },
+        {
+          "id": "modes",
+          "text": "Choose a mode",
+          "level": 2
+        },
+        {
+          "id": "reading",
+          "text": "Read the manual",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "start",
+          "start": 13,
+          "end": 476
+        },
+        {
+          "anchor": "modes",
+          "start": 493,
+          "end": 1038
+        },
+        {
+          "anchor": "reading",
+          "start": 1057,
+          "end": 1418
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/build/cpu-build",
+        "#/en/cpu/example",
+        "#/en/pipeline/inputs",
+        "#/en/vulkan/recording",
+        "#/en/training/train",
+        "#/en/models/loading"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "pipeline",
+      "title": "Inputs and pipeline",
+      "description": "Supply colors, depth, motion vectors and HUD data consistently.",
+      "section": "Integration",
+      "order": 2,
+      "revision": "1",
+      "parent": "overview",
+      "locale": "en",
+      "html": "<h2 id=\"inputs\">Input contract<a class=\"heading-anchor\" href=\"#/en/pipeline/inputs\" aria-label=\"Link to Input contract\">#</a></h2><p><code>CpuFrameInputs</code> contains <code>width</code>, <code>height</code>, required <code>color0</code> and <code>color1</code>, and optional <code>depth0</code>, <code>depth1</code>, <code>mv0To1</code>, <code>mv1To0</code>, <code>mvPrev1To0</code> and <code>uiOverlay</code>. Required spans and output contain <code>width × height</code> pixels. Each optional span is empty or has exactly that size. Vulkan uses equivalent <code>BufferSlice</code> views.</p>\n<table>\n<thead>\n<tr>\n<th>Data</th>\n<th>Layout and convention</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Colors / output / UI</td>\n<td><code>Float4</code>, RGBA32F, 16 bytes per pixel</td>\n</tr>\n<tr>\n<td>Depth</td>\n<td><code>float</code>, linear 0 near to 1 far</td>\n</tr>\n<tr>\n<td>Motion vectors</td>\n<td><code>Float2</code>, pixel displacement, 8 bytes per pixel; direction follows the field name</td>\n</tr>\n<tr>\n<td><code>uiPremultiplied</code></td>\n<td>Whether the separate overlay colors have premultiplied alpha</td>\n</tr>\n</tbody></table>\n<p>Use matching coordinates and dimensions for both frames and optional inputs. Exclude HUD elements from the scene colors if compositing them separately. A conventional reversed/nonlinear depth buffer must be converted to the expected linear depth representation.</p>\n<p>Motion vectors that are NaN/Inf become zero; finite vectors are clamped to ±8192 pixels. Blend feature colors are limited to ±65000 for FP16 safety. Nonfinite neural output falls back to the analytical blend for that pixel. Fractions must be finite and are clamped to [0,1] for interpolation or [0,1.5] for extrapolation. These guards do not correct inconsistent input conventions.</p>\n<h2 id=\"stages\">Processing stages<a class=\"heading-anchor\" href=\"#/en/pipeline/stages\" aria-label=\"Link to Processing stages\">#</a></h2><ol>\n<li>Build a luminance pyramid and detect scene cuts. Cut handling selects an endpoint rather than blending unrelated scenes.</li>\n<li>Combine engine motion with coarse-to-fine photometric refinement at 1/16, 1/8, 1/4 and full resolution, then apply bidirectional consistency checks.</li>\n<li>Warp with closest-depth splatting. The depth/error key wins first, then the smallest source index breaks ties, making the winner deterministic. Gather warped samples bilinearly.</li>\n<li>Estimate visibility and a normalized depth-aware 3×3 refinement kernel, using a trained network or analytical weights.</li>\n<li>Composite the separate UI overlay.</li>\n</ol>\n<p>The neural features have 32 components. Ten output logits represent one visibility value after sigmoid and nine kernel weights after softmax. The reconstructed color is a convex combination of warped samples; it cannot invent missing scene detail.</p>\n<h2 id=\"comparison\">Compare outputs<a class=\"heading-anchor\" href=\"#/en/pipeline/comparison\" aria-label=\"Link to Compare outputs\">#</a></h2><p>These are real synthetic-scene exports produced by the benchmark, converted losslessly from PPM to PNG. They illustrate one scene, not a general quality guarantee.</p>\n<figure data-cydoc-module=\"image\" data-cydoc-id=\"interpolation\" data-config=\"{&quot;id&quot;:&quot;interpolation&quot;,&quot;src&quot;:&quot;assets/interpolation.png&quot;,&quot;compare&quot;:&quot;assets/linear-blend.png&quot;,&quot;labels&quot;:[&quot;CyNFI interpolation&quot;,&quot;Linear blend&quot;],&quot;alt&quot;:&quot;Moving objects, floor, shadow and HUD in a synthetic scene&quot;,&quot;controls&quot;:&quot;minimal&quot;}\"><img src=\"assets/interpolation.png\" alt=\"Moving objects, floor, shadow and HUD in a synthetic scene\" loading=\"lazy\" decoding=\"async\"></figure><p>Use the comparison handle to inspect the generated image and a simple linear blend. Evaluate newly visible regions, moving shadows, reflections and HUD separately with your own renderer.</p>\n",
+      "text": "Input contract # CpuFrameInputs contains width , height , required color0 and color1 , and optional depth0 , depth1 , mv0To1 , mv1To0 , mvPrev1To0 and uiOverlay . Required spans and output contain width × height pixels. Each optional span is empty or has exactly that size. Vulkan uses equivalent BufferSlice views. Data Layout and convention Colors / output / UI Float4 , RGBA32F, 16 bytes per pixel Depth float , linear 0 near to 1 far Motion vectors Float2 , pixel displacement, 8 bytes per pixel; direction follows the field name uiPremultiplied Whether the separate overlay colors have premultiplied alpha Use matching coordinates and dimensions for both frames and optional inputs. Exclude HUD elements from the scene colors if compositing them separately. A conventional reversed/nonlinear depth buffer must be converted to the expected linear depth representation. Motion vectors that are NaN/Inf become zero; finite vectors are clamped to ±8192 pixels. Blend feature colors are limited to ±65000 for FP16 safety. Nonfinite neural output falls back to the analytical blend for that pixel. Fractions must be finite and are clamped to [0,1] for interpolation or [0,1.5] for extrapolation. These guards do not correct inconsistent input conventions. Processing stages # Build a luminance pyramid and detect scene cuts. Cut handling selects an endpoint rather than blending unrelated scenes. Combine engine motion with coarse-to-fine photometric refinement at 1/16, 1/8, 1/4 and full resolution, then apply bidirectional consistency checks. Warp with closest-depth splatting. The depth/error key wins first, then the smallest source index breaks ties, making the winner deterministic. Gather warped samples bilinearly. Estimate visibility and a normalized depth-aware 3×3 refinement kernel, using a trained network or analytical weights. Composite the separate UI overlay. The neural features have 32 components. Ten output logits represent one visibility value after sigmoid and nine kernel weights after softmax. The reconstructed color is a convex combination of warped samples; it cannot invent missing scene detail. Compare outputs # These are real synthetic-scene exports produced by the benchmark, converted losslessly from PPM to PNG. They illustrate one scene, not a general quality guarantee. Use the comparison handle to inspect the generated image and a simple linear blend. Evaluate newly visible regions, moving shadows, reflections and HUD separately with your own renderer.",
+      "headings": [
+        {
+          "id": "inputs",
+          "text": "Input contract",
+          "level": 2
+        },
+        {
+          "id": "stages",
+          "text": "Processing stages",
+          "level": 2
+        },
+        {
+          "id": "comparison",
+          "text": "Compare outputs",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "inputs",
+          "start": 17,
+          "end": 1254
+        },
+        {
+          "anchor": "stages",
+          "start": 1275,
+          "end": 2124
+        },
+        {
+          "anchor": "comparison",
+          "start": 2143,
+          "end": 2493
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [
+        "assets/interpolation.png",
+        "assets/linear-blend.png"
+      ],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "training",
+      "title": "Train and evaluate",
+      "description": "Train a model with held-out sequences and interpret the results.",
+      "section": "Workflows",
+      "order": 5,
+      "revision": "1",
+      "parent": "overview",
+      "locale": "en",
+      "html": "<h2 id=\"train\">Train a model<a class=\"heading-anchor\" href=\"#/en/training/train\" aria-label=\"Link to Train a model\">#</a></h2><p>Build the CLI, then run this small CPU experiment from the repository root:</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">./build/cpu-release/cynfi-train <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--mode</span> both <span class=\"token parameter variable\">--preset</span> tiny <span class=\"token parameter variable\">--epochs</span> <span class=\"token number\">2</span> <span class=\"token parameter variable\">--seqs</span> <span class=\"token number\">2</span> --val-seqs <span class=\"token number\">1</span> <span class=\"token parameter variable\">--width</span> <span class=\"token number\">64</span> <span class=\"token parameter variable\">--height</span> <span class=\"token number\">36</span> <span class=\"token parameter variable\">--out</span> build/tiny.cynfi</span></code></pre></div><p>For Vulkan training, use the <code>vk-release</code> executable and <code>--backend gpu</code>; <code>--device</code> selects a device index. Windows executables have the <code>.exe</code> suffix. The output package contains the requested interpolation and/or extrapolation network. The trainer generates its own synthetic 3D sequences; it is not a video-dataset importer.</p>\n<h2 id=\"options\">Options<a class=\"heading-anchor\" href=\"#/en/training/options\" aria-label=\"Link to Options\">#</a></h2><table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Default</th>\n<th>Meaning</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>--backend auto|gpu|cpu</code></td>\n<td><code>auto</code></td>\n<td>Training implementation</td>\n</tr>\n<tr>\n<td><code>--mode interp|extrap|both</code></td>\n<td><code>both</code></td>\n<td>Networks to train</td>\n</tr>\n<tr>\n<td><code>--preset tiny|balanced|ultra</code></td>\n<td><code>balanced</code></td>\n<td>2×16, 2×32 or 3×64 hidden layers</td>\n</tr>\n<tr>\n<td><code>--epochs</code></td>\n<td><code>20</code></td>\n<td>Epoch count</td>\n</tr>\n<tr>\n<td><code>--seqs</code></td>\n<td><code>6</code></td>\n<td>Training sequences</td>\n</tr>\n<tr>\n<td><code>--val-seqs</code></td>\n<td><code>2</code></td>\n<td>Held-out sequences; zero disables held-out evaluation</td>\n</tr>\n<tr>\n<td><code>--width</code>, <code>--height</code></td>\n<td><code>256</code>, <code>144</code></td>\n<td>Synthetic image dimensions</td>\n</tr>\n<tr>\n<td><code>--lr</code></td>\n<td><code>0.004</code></td>\n<td>Adam learning rate, finite and positive</td>\n</tr>\n<tr>\n<td><code>--device</code></td>\n<td><code>-1</code></td>\n<td>Automatic GPU selection or a nonnegative index</td>\n</tr>\n<tr>\n<td><code>--out</code></td>\n<td><code>cynfi_model.cynfi</code></td>\n<td>Output model file</td>\n</tr>\n</tbody></table>\n<h2 id=\"evaluation\">Understand the result<a class=\"heading-anchor\" href=\"#/en/training/evaluation\" aria-label=\"Link to Understand the result\">#</a></h2><p>Training reports loss, time, backend, analytical quality and neural quality. Keep training-set and held-out figures separate. The held-out windows never participate in weight updates; they remain synthetic and do not establish generalization to real games. Compare interpolation and extrapolation separately, including disocclusions, shading changes and UI.</p>\n<p>The custom loss differentiates visibility sigmoid and kernel softmax through reconstruction, Charbonnier color error and a four-neighbor spatial gradient term. CyNNL 0.3 consumes the output gradient through its external-loss training API. Presets use 32 input features, 10 output logits, Adam and EMA weights.</p>\n<h2 id=\"benchmark\">Measure GPU stages<a class=\"heading-anchor\" href=\"#/en/training/benchmark\" aria-label=\"Link to Measure GPU stages\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copy</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">./build/vk-release/bench/cynfi-bench <span class=\"token parameter variable\">--device</span> <span class=\"token number\">0</span> <span class=\"token parameter variable\">--iters</span> <span class=\"token number\">15</span> <span class=\"token parameter variable\">--model</span> build/model.cynfi --dump-images build/ppm_dumps</span></code></pre></div><p>The benchmark uses GPU timestamp queries and can export PPM comparisons. Record device, resolution, preset, backend and frame multiplier with results. Flow preparation can be shared across generated frames, so per-frame time changes with ×2/×3/×4. An analytical backend removes neural evaluation, not the cost of flow, warp and composition.</p>\n",
+      "text": "Train a model # Build the CLI, then run this small CPU experiment from the repository root: sh Copy ./build/cpu-release/cynfi-train --backend cpu --mode both --preset tiny --epochs 2 --seqs 2 --val-seqs 1 --width 64 --height 36 --out build/tiny.cynfi For Vulkan training, use the vk-release executable and --backend gpu ; --device selects a device index. Windows executables have the .exe suffix. The output package contains the requested interpolation and/or extrapolation network. The trainer generates its own synthetic 3D sequences; it is not a video-dataset importer. Options # Option Default Meaning --backend auto|gpu|cpu auto Training implementation --mode interp|extrap|both both Networks to train --preset tiny|balanced|ultra balanced 2×16, 2×32 or 3×64 hidden layers --epochs 20 Epoch count --seqs 6 Training sequences --val-seqs 2 Held-out sequences; zero disables held-out evaluation --width , --height 256 , 144 Synthetic image dimensions --lr 0.004 Adam learning rate, finite and positive --device -1 Automatic GPU selection or a nonnegative index --out cynfi_model.cynfi Output model file Understand the result # Training reports loss, time, backend, analytical quality and neural quality. Keep training-set and held-out figures separate. The held-out windows never participate in weight updates; they remain synthetic and do not establish generalization to real games. Compare interpolation and extrapolation separately, including disocclusions, shading changes and UI. The custom loss differentiates visibility sigmoid and kernel softmax through reconstruction, Charbonnier color error and a four-neighbor spatial gradient term. CyNNL 0.3 consumes the output gradient through its external-loss training API. Presets use 32 input features, 10 output logits, Adam and EMA weights. Measure GPU stages # sh Copy ./build/vk-release/bench/cynfi-bench --device 0 --iters 15 --model build/model.cynfi --dump-images build/ppm_dumps The benchmark uses GPU timestamp queries and can export PPM comparisons. Record device, resolution, preset, backend and frame multiplier with results. Flow preparation can be shared across generated frames, so per-frame time changes with ×2/×3/×4. An analytical backend removes neural evaluation, not the cost of flow, warp and composition. ./build/cpu-release/cynfi-train --backend cpu --mode both --preset tiny --epochs 2 --seqs 2 --val-seqs 1 --width 64 --height 36 --out build/tiny.cynfi ./build/vk-release/bench/cynfi-bench --device 0 --iters 15 --model build/model.cynfi --dump-images build/ppm_dumps",
+      "headings": [
+        {
+          "id": "train",
+          "text": "Train a model",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "Options",
+          "level": 2
+        },
+        {
+          "id": "evaluation",
+          "text": "Understand the result",
+          "level": 2
+        },
+        {
+          "id": "benchmark",
+          "text": "Measure GPU stages",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "code-2-L1"
+      ],
+      "searchSections": [
+        {
+          "anchor": "train",
+          "start": 16,
+          "end": 572
+        },
+        {
+          "anchor": "options",
+          "start": 583,
+          "end": 1104
+        },
+        {
+          "anchor": "evaluation",
+          "start": 1129,
+          "end": 1796
+        },
+        {
+          "anchor": "benchmark",
+          "start": 1818,
+          "end": 2281
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "./build/cpu-release/cynfi-train --backend cpu --mode both --preset tiny --epochs 2 --seqs 2 --val-seqs 1 --width 64 --height 36 --out build/tiny.cynfi\n./build/vk-release/bench/cynfi-bench --device 0 --iters 15 --model build/model.cynfi --dump-images build/ppm_dumps",
+      "assets": [],
+      "links": [],
+      "kind": "guide"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Troubleshooting",
+      "description": "Resolve configuration errors, unsupported backends and visible artifacts.",
+      "section": "Reference",
+      "order": 7,
+      "revision": "1",
+      "parent": "overview",
+      "locale": "en",
+      "html": "<h2 id=\"configure\">Configuration fails<a class=\"heading-anchor\" href=\"#/en/troubleshooting/configure\" aria-label=\"Link to Configuration fails\">#</a></h2><p>If CMake reports a missing or incompatible CyNNL, set <code>CYNNL_DIR</code> to a 0.3.x source checkout containing <code>CMakeLists.txt</code>. For installed packages, select <code>CYNFI_USE_INSTALLED_CYNNL=ON</code> and set <code>CMAKE_PREFIX_PATH</code>. A successful configuration exposes <code>cynnl::core</code> and, for GPU builds, <code>cynnl::vk</code>.</p>\n<p>If shader dependencies cannot be downloaded, check connectivity and CyNNL&#39;s Slang configuration. Use the CPU preset to work without Vulkan. Do not turn a failed dependency checkout into a skipped successful build.</p>\n<h2 id=\"arguments\">A call returns InvalidArgument<a class=\"heading-anchor\" href=\"#/en/troubleshooting/arguments\" aria-label=\"Link to A call returns InvalidArgument\">#</a></h2><p>Check frame dimensions, span sizes, finite fractions, configuration ranges and GPU buffer alignment. Optional inputs must be empty or complete. <code>searchRadiusCoarse</code> cannot exceed 8. Read the status message, correct the argument, and retry with a fresh command buffer after a GPU recording error.</p>\n<h2 id=\"backend\">A backend is unavailable<a class=\"heading-anchor\" href=\"#/en/troubleshooting/backend\" aria-label=\"Link to A backend is unavailable\">#</a></h2><p>Check whether the requested backend belongs to the CPU or GPU session, whether the corresponding network is loaded, and whether the device exposes the required Vulkan features. Try <code>Analytical</code> as a baseline, then a supported neural path. Inspect the active backend and diagnostic flags rather than assuming Auto always chooses the same implementation.</p>\n<h2 id=\"artifacts\">Ghosting or incorrect movement<a class=\"heading-anchor\" href=\"#/en/troubleshooting/artifacts\" aria-label=\"Link to Ghosting or incorrect movement\">#</a></h2><p>Check motion-vector direction and pixel units, linear depth, matching frame dimensions and overlay alpha mode. Check scene cut and extrapolation guardrail diagnostics. Compare with the analytical backend, inspect occlusion regions and evaluate on held-out content. Extrapolation cannot recover every newly visible detail; increasing a multiplier does not add real observations.</p>\n<h2 id=\"performance\">Profile a slow integration<a class=\"heading-anchor\" href=\"#/en/troubleshooting/performance\" aria-label=\"Link to Profile a slow integration\">#</a></h2><p>Prepare flow once for each real pair, reuse it for all generated fractions, and avoid synchronous readbacks in the frame loop. On CPU, stable frame IDs enable luminance-pyramid reuse. On GPU, measure the four stage intervals independently. Compare analytical and neural paths with the same input and resolution.</p>\n<h2 id=\"report\">Report a problem<a class=\"heading-anchor\" href=\"#/en/troubleshooting/report\" aria-label=\"Link to Report a problem\">#</a></h2><p>Use the <a href=\"https://github.com/MrMybal/CyNFI/issues\" target=\"_blank\" rel=\"noopener noreferrer\">issue tracker</a>. Include a minimal reproduction, CyNFI/CyNNL versions, compiler, OS, dimensions, backend, device/driver when relevant, and the error text. Remove private input data and machine-specific paths from attachments.</p>\n",
+      "text": "Configuration fails # If CMake reports a missing or incompatible CyNNL, set CYNNL_DIR to a 0.3.x source checkout containing CMakeLists.txt . For installed packages, select CYNFI_USE_INSTALLED_CYNNL=ON and set CMAKE_PREFIX_PATH . A successful configuration exposes cynnl::core and, for GPU builds, cynnl::vk . If shader dependencies cannot be downloaded, check connectivity and CyNNL's Slang configuration. Use the CPU preset to work without Vulkan. Do not turn a failed dependency checkout into a skipped successful build. A call returns InvalidArgument # Check frame dimensions, span sizes, finite fractions, configuration ranges and GPU buffer alignment. Optional inputs must be empty or complete. searchRadiusCoarse cannot exceed 8. Read the status message, correct the argument, and retry with a fresh command buffer after a GPU recording error. A backend is unavailable # Check whether the requested backend belongs to the CPU or GPU session, whether the corresponding network is loaded, and whether the device exposes the required Vulkan features. Try Analytical as a baseline, then a supported neural path. Inspect the active backend and diagnostic flags rather than assuming Auto always chooses the same implementation. Ghosting or incorrect movement # Check motion-vector direction and pixel units, linear depth, matching frame dimensions and overlay alpha mode. Check scene cut and extrapolation guardrail diagnostics. Compare with the analytical backend, inspect occlusion regions and evaluate on held-out content. Extrapolation cannot recover every newly visible detail; increasing a multiplier does not add real observations. Profile a slow integration # Prepare flow once for each real pair, reuse it for all generated fractions, and avoid synchronous readbacks in the frame loop. On CPU, stable frame IDs enable luminance-pyramid reuse. On GPU, measure the four stage intervals independently. Compare analytical and neural paths with the same input and resolution. Report a problem # Use the issue tracker . Include a minimal reproduction, CyNFI/CyNNL versions, compiler, OS, dimensions, backend, device/driver when relevant, and the error text. Remove private input data and machine-specific paths from attachments.",
+      "headings": [
+        {
+          "id": "configure",
+          "text": "Configuration fails",
+          "level": 2
+        },
+        {
+          "id": "arguments",
+          "text": "A call returns InvalidArgument",
+          "level": 2
+        },
+        {
+          "id": "backend",
+          "text": "A backend is unavailable",
+          "level": 2
+        },
+        {
+          "id": "artifacts",
+          "text": "Ghosting or incorrect movement",
+          "level": 2
+        },
+        {
+          "id": "performance",
+          "text": "Profile a slow integration",
+          "level": 2
+        },
+        {
+          "id": "report",
+          "text": "Report a problem",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "configure",
+          "start": 22,
+          "end": 522
+        },
+        {
+          "anchor": "arguments",
+          "start": 556,
+          "end": 849
+        },
+        {
+          "anchor": "backend",
+          "start": 877,
+          "end": 1227
+        },
+        {
+          "anchor": "artifacts",
+          "start": 1261,
+          "end": 1638
+        },
+        {
+          "anchor": "performance",
+          "start": 1668,
+          "end": 1979
+        },
+        {
+          "anchor": "report",
+          "start": 1999,
+          "end": 2231
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "https://github.com/MrMybal/CyNFI/issues"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "vulkan",
+      "title": "Vulkan integration",
+      "description": "Record synthesis into host-owned command buffers.",
+      "section": "Integration",
+      "order": 4,
+      "revision": "1",
+      "parent": "pipeline",
+      "locale": "en",
+      "html": "<h2 id=\"ownership\">Ownership and buffers<a class=\"heading-anchor\" href=\"#/en/vulkan/ownership\" aria-label=\"Link to Ownership and buffers\">#</a></h2><p>Include <code>&lt;cynfi/vk/session.hpp&gt;</code> and link <code>cynfi::vk</code>. Create a <code>cynfi::vk::VkNfiSession</code> with <code>create(ctx, info)</code>. The session keeps a shared CyNNL <code>VkContext</code> but never owns the host device or queue. Keep those objects valid until GPU work has completed and the session is destroyed.</p>\n<p><code>VkFrameInputs</code> uses non-owning storage-buffer slices for the <a href=\"#/en/pipeline/inputs\">same layouts as the CPU</a>. Supply <code>VK_BUFFER_USAGE_STORAGE_BUFFER_BIT</code>, sufficient size, and offsets aligned to <code>minStorageBufferOffsetAlignment</code>. The host owns allocations, resource lifetime, command-buffer submission and external synchronization. Timestamp readbacks and model transfers may need additional transfer usage.</p>\n<h2 id=\"recording\">Recording<a class=\"heading-anchor\" href=\"#/en/vulkan/recording\" aria-label=\"Link to Recording\">#</a></h2><ol>\n<li>Create a session with the frame dimensions, pipeline config and requested backend.</li>\n<li>For neural reconstruction, upload a compatible package with <code>uploadModelPackage(queue, cmdPool, pkg)</code>. Upload helpers perform a synchronous transfer.</li>\n<li>Record <code>recordPrepareFlow(cmd, inputs)</code> once per pair.</li>\n<li>Record <code>recordSynthesizeFrame(cmd, inputs, request, outColor)</code> for each desired fraction, checking every returned status.</li>\n<li>Submit and wait using the host&#39;s normal synchronization before reusing or freeing resources.</li>\n</ol>\n<p><code>recordGenerateFrame()</code> combines preparation and synthesis for one output. <code>recordGenerateMultiFrame()</code> does the same for ×2/×3/×4, with one output slice per generated frame. On an error, a command buffer may contain earlier passes: discard it rather than submitting partial work.</p>\n<p>When <code>maxFramesInFlight &gt; 0</code>, call <code>beginFrame(slot)</code> only after the previous GPU work using that slot completes. This recycles descriptor pools when push descriptors are unavailable. A zero value retains implicit recycling and is appropriate only with few frames in flight.</p>\n<h2 id=\"backends\">Backends and timing<a class=\"heading-anchor\" href=\"#/en/vulkan/backends\" aria-label=\"Link to Backends and timing\">#</a></h2><p><code>Auto</code>, <code>Analytical</code>, <code>GpuFp16</code>, <code>GpuDp4a</code>, <code>GpuCoopMat</code> and <code>GpuCoopVec</code> are GPU-session choices. Support varies by device. FP16/DP4a/CoopVec use CyNNL&#39;s inline inference bindings; CoopMat uses a CyNFI cooperative-matrix kernel. Check creation/setBackend status and <code>activeBackend()</code> rather than assuming a requested path was selected.</p>\n<p><code>VkStageTimestampSlots</code> reserves eight timestamps: flow, warp, blend and UI each use two slots. Read results after the work completes. Synchronous diagnostics such as <code>readLastSceneCutStats()</code> are for inspection and can stall a real-time loop.</p>\n<p>Run the Vulkan test executable with <code>--validation</code> on your target GPU. A successful shader build does not verify driver behavior or application synchronization.</p>\n",
+      "text": "Ownership and buffers # Include <cynfi/vk/session.hpp> and link cynfi::vk . Create a cynfi::vk::VkNfiSession with create(ctx, info) . The session keeps a shared CyNNL VkContext but never owns the host device or queue. Keep those objects valid until GPU work has completed and the session is destroyed. VkFrameInputs uses non-owning storage-buffer slices for the same layouts as the CPU . Supply VK_BUFFER_USAGE_STORAGE_BUFFER_BIT , sufficient size, and offsets aligned to minStorageBufferOffsetAlignment . The host owns allocations, resource lifetime, command-buffer submission and external synchronization. Timestamp readbacks and model transfers may need additional transfer usage. Recording # Create a session with the frame dimensions, pipeline config and requested backend. For neural reconstruction, upload a compatible package with uploadModelPackage(queue, cmdPool, pkg) . Upload helpers perform a synchronous transfer. Record recordPrepareFlow(cmd, inputs) once per pair. Record recordSynthesizeFrame(cmd, inputs, request, outColor) for each desired fraction, checking every returned status. Submit and wait using the host's normal synchronization before reusing or freeing resources. recordGenerateFrame() combines preparation and synthesis for one output. recordGenerateMultiFrame() does the same for ×2/×3/×4, with one output slice per generated frame. On an error, a command buffer may contain earlier passes: discard it rather than submitting partial work. When maxFramesInFlight > 0 , call beginFrame(slot) only after the previous GPU work using that slot completes. This recycles descriptor pools when push descriptors are unavailable. A zero value retains implicit recycling and is appropriate only with few frames in flight. Backends and timing # Auto , Analytical , GpuFp16 , GpuDp4a , GpuCoopMat and GpuCoopVec are GPU-session choices. Support varies by device. FP16/DP4a/CoopVec use CyNNL's inline inference bindings; CoopMat uses a CyNFI cooperative-matrix kernel. Check creation/setBackend status and activeBackend() rather than assuming a requested path was selected. VkStageTimestampSlots reserves eight timestamps: flow, warp, blend and UI each use two slots. Read results after the work completes. Synchronous diagnostics such as readLastSceneCutStats() are for inspection and can stall a real-time loop. Run the Vulkan test executable with --validation on your target GPU. A successful shader build does not verify driver behavior or application synchronization.",
+      "headings": [
+        {
+          "id": "ownership",
+          "text": "Ownership and buffers",
+          "level": 2
+        },
+        {
+          "id": "recording",
+          "text": "Recording",
+          "level": 2
+        },
+        {
+          "id": "backends",
+          "text": "Backends and timing",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "ownership",
+          "start": 24,
+          "end": 683
+        },
+        {
+          "anchor": "recording",
+          "start": 696,
+          "end": 1742
+        },
+        {
+          "anchor": "backends",
+          "start": 1765,
+          "end": 2490
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/en/pipeline/inputs"
+      ],
+      "kind": "guide"
+    },
+    {
+      "id": "build",
+      "title": "Compiler et intégrer",
+      "description": "Configurer CPU ou Vulkan et choisir les cibles CMake.",
+      "section": "Premiers pas",
+      "order": 1,
+      "sourceRevision": "1",
+      "parent": "overview",
+      "locale": "fr",
+      "html": "<h2 id=\"requirements\">Prérequis<a class=\"heading-anchor\" href=\"#/fr/build/requirements\" aria-label=\"Lien vers Prérequis\">#</a></h2><p>Utilisez CMake 3.24+, Ninja, un compilateur C++20 et CyNNL 0.3.x. Sous Windows, MSVC nécessite un terminal développeur Visual Studio x64. Sous Linux, utilisez une chaîne C++20. La configuration initiale télécharge doctest pour les tests et les dépendances Vulkan/Slang pour le GPU. Windows et Linux sont des cibles CI ; les autres plateformes nécessitent une validation distincte.</p>\n<h2 id=\"cpu-build\">Compilation CPU<a class=\"heading-anchor\" href=\"#/fr/build/cpu-build\" aria-label=\"Lien vers Compilation CPU\">#</a></h2><p>Le dépôt CyNNL est actuellement privé. Obtenez l’accès aux sources ou utilisez un paquet CyNNL 0.3 installé comme indiqué plus bas. GitHub Actions utilise le secret de dépôt <code>CYNNL_TOKEN</code> pour accéder à cette dépendance.</p>\n<p>CyNNL 0.2 est incompatible. Ces commandes nécessitent que le commit 0.3 épinglé soit accessible à distance. En attendant sa publication, utilisez un checkout local CyNNL 0.3 via <code>CYNNL_DIR</code> ou un paquet 0.3 installé. La CI distante dépend de cette publication.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNNL.git</span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token function\">git</span> <span class=\"token parameter variable\">-C</span> CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580</span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token function\">git</span> clone https://github.com/MrMybal/CyNFI.git</span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token builtin class-name\">cd</span> CyNFI</span><span class=\"code-line\" id=\"L5\" data-line=\"5\">cmake <span class=\"token parameter variable\">--preset</span> cpu-release <span class=\"token parameter variable\">-DCYNNL_DIR</span><span class=\"token operator\">=</span><span class=\"token punctuation\">..</span>/CyNNL</span><span class=\"code-line\" id=\"L6\" data-line=\"6\">cmake <span class=\"token parameter variable\">--build</span> <span class=\"token parameter variable\">--preset</span> cpu-release <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">ctest <span class=\"token parameter variable\">--preset</span> cpu-release</span></code></pre></div><p><code>cpu-debug</code> sélectionne une configuration de débogage. La compilation CPU ne nécessite ni SDK Vulkan ni GPU. Sous Windows, ajoutez <code>.exe</code> aux chemins des exécutables.</p>\n<h2 id=\"gpu-build\">Compilation Vulkan<a class=\"heading-anchor\" href=\"#/fr/build/gpu-build\" aria-label=\"Lien vers Compilation Vulkan\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">cmake <span class=\"token parameter variable\">--preset</span> vk-release <span class=\"token parameter variable\">-DCYNNL_DIR</span><span class=\"token operator\">=</span><span class=\"token punctuation\">..</span>/CyNNL</span><span class=\"code-line\" id=\"code-2-L2\" data-line=\"2\">cmake <span class=\"token parameter variable\">--build</span> <span class=\"token parameter variable\">--preset</span> vk-release <span class=\"token parameter variable\">--parallel</span></span><span class=\"code-line\" id=\"code-2-L3\" data-line=\"3\">./build/vk-release/tests/vulkan/cynfi-tests-vulkan <span class=\"token parameter variable\">--validation</span></span><span class=\"code-line\" id=\"code-2-L4\" data-line=\"4\">./build/vk-release/cynfi-train <span class=\"token parameter variable\">--backend</span> gpu <span class=\"token parameter variable\">--mode</span> both <span class=\"token parameter variable\">--preset</span> balanced <span class=\"token parameter variable\">--epochs</span> <span class=\"token number\">35</span> <span class=\"token parameter variable\">--seqs</span> <span class=\"token number\">6</span> --val-seqs <span class=\"token number\">2</span> <span class=\"token parameter variable\">--width</span> <span class=\"token number\">256</span> <span class=\"token parameter variable\">--height</span> <span class=\"token number\">144</span> <span class=\"token parameter variable\">--out</span> build/model.cynfi</span></code></pre></div><p>L’exécution nécessite Vulkan 1.3 et les fonctions utilisées par le backend choisi. CyNNL résout les dépendances Slang et Vulkan. <code>--validation</code> nécessite également la couche de validation Khronos. La compilation CI sans GPU ne démontre pas la compatibilité matérielle à l’exécution.</p>\n<h2 id=\"targets\">Intégration CMake<a class=\"heading-anchor\" href=\"#/fr/build/targets\" aria-label=\"Lien vers Intégration CMake\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>cmake</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cmake\"><span class=\"code-line\" id=\"code-3-L1\" data-line=\"1\"><span class=\"token keyword\">set</span><span class=\"token punctuation\">(</span>CYNFI_ENABLE_VULKAN <span class=\"token boolean\">OFF</span> <span class=\"token variable\">CACHE</span> BOOL <span class=\"token string\">\"\"</span><span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L2\" data-line=\"2\"><span class=\"token keyword\">add_subdirectory</span><span class=\"token punctuation\">(</span>external/CyNFI<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L3\" data-line=\"3\"><span class=\"token keyword\">add_executable</span><span class=\"token punctuation\">(</span>my-app main.cpp<span class=\"token punctuation\">)</span></span><span class=\"code-line\" id=\"code-3-L4\" data-line=\"4\"><span class=\"token keyword\">target_link_libraries</span><span class=\"token punctuation\">(</span>my-app <span class=\"token namespace\">PRIVATE</span> <span class=\"token inserted class-name\">cynfi::core</span><span class=\"token punctuation\">)</span></span></code></pre></div><p>Définissez <code>CYNNL_DIR</code> vers les sources CyNNL 0.3, ou choisissez <code>CYNFI_USE_INSTALLED_CYNNL=ON</code> avec <code>CMAKE_PREFIX_PATH</code> pour un paquet installé. Si le parent définit déjà <code>cynnl::core</code>, CyNFI le réutilise.</p>\n<table>\n<thead>\n<tr>\n<th>Cible</th>\n<th>Rôle</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>cynfi::core</code></td>\n<td>Sessions CPU, flot, reprojection et sérialisation des modèles</td>\n</tr>\n<tr>\n<td><code>cynfi::train</code></td>\n<td>Entraînement ; lie le cœur et l’implémentation GPU optionnelle</td>\n</tr>\n<tr>\n<td><code>cynfi::vk</code></td>\n<td>Session Vulkan optionnelle ; nécessite aussi <code>cynnl::vk</code></td>\n</tr>\n<tr>\n<td><code>cynfi-train</code></td>\n<td>Entraîneur en ligne de commande</td>\n</tr>\n<tr>\n<td><code>cynfi-tests-cpu</code>, <code>cynfi-tests-vulkan</code></td>\n<td>Tests CPU et tests de parité GPU optionnels</td>\n</tr>\n<tr>\n<td><code>cynfi-bench</code></td>\n<td>Outil de mesure Vulkan optionnel</td>\n</tr>\n</tbody></table>\n<p>La compilation à la racine active les tests, la CLI et les mesures par défaut ; comme sous-répertoire, ces options sont désactivées par défaut. <code>CYNFI_ENABLE_VULKAN</code> est activé dans les deux cas. Adaptez <code>CYNFI_BUILD_TESTS</code>, <code>CYNFI_BUILD_CLI</code> et <code>CYNFI_BUILD_BENCHMARKS</code> selon les besoins.</p>\n",
+      "text": "Prérequis # Utilisez CMake 3.24+, Ninja, un compilateur C++20 et CyNNL 0.3.x. Sous Windows, MSVC nécessite un terminal développeur Visual Studio x64. Sous Linux, utilisez une chaîne C++20. La configuration initiale télécharge doctest pour les tests et les dépendances Vulkan/Slang pour le GPU. Windows et Linux sont des cibles CI ; les autres plateformes nécessitent une validation distincte. Compilation CPU # Le dépôt CyNNL est actuellement privé. Obtenez l’accès aux sources ou utilisez un paquet CyNNL 0.3 installé comme indiqué plus bas. GitHub Actions utilise le secret de dépôt CYNNL_TOKEN pour accéder à cette dépendance. CyNNL 0.2 est incompatible. Ces commandes nécessitent que le commit 0.3 épinglé soit accessible à distance. En attendant sa publication, utilisez un checkout local CyNNL 0.3 via CYNNL_DIR ou un paquet 0.3 installé. La CI distante dépend de cette publication. sh Copier git clone https://github.com/MrMybal/CyNNL.git git -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580 git clone https://github.com/MrMybal/CyNFI.git cd CyNFI cmake --preset cpu-release -DCYNNL_DIR = .. /CyNNL cmake --build --preset cpu-release --parallel ctest --preset cpu-release cpu-debug sélectionne une configuration de débogage. La compilation CPU ne nécessite ni SDK Vulkan ni GPU. Sous Windows, ajoutez .exe aux chemins des exécutables. Compilation Vulkan # sh Copier cmake --preset vk-release -DCYNNL_DIR = .. /CyNNL cmake --build --preset vk-release --parallel ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation ./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi L’exécution nécessite Vulkan 1.3 et les fonctions utilisées par le backend choisi. CyNNL résout les dépendances Slang et Vulkan. --validation nécessite également la couche de validation Khronos. La compilation CI sans GPU ne démontre pas la compatibilité matérielle à l’exécution. Intégration CMake # cmake Copier set ( CYNFI_ENABLE_VULKAN OFF CACHE BOOL \"\" ) add_subdirectory ( external/CyNFI ) add_executable ( my-app main.cpp ) target_link_libraries ( my-app PRIVATE cynfi::core ) Définissez CYNNL_DIR vers les sources CyNNL 0.3, ou choisissez CYNFI_USE_INSTALLED_CYNNL=ON avec CMAKE_PREFIX_PATH pour un paquet installé. Si le parent définit déjà cynnl::core , CyNFI le réutilise. Cible Rôle cynfi::core Sessions CPU, flot, reprojection et sérialisation des modèles cynfi::train Entraînement ; lie le cœur et l’implémentation GPU optionnelle cynfi::vk Session Vulkan optionnelle ; nécessite aussi cynnl::vk cynfi-train Entraîneur en ligne de commande cynfi-tests-cpu , cynfi-tests-vulkan Tests CPU et tests de parité GPU optionnels cynfi-bench Outil de mesure Vulkan optionnel La compilation à la racine active les tests, la CLI et les mesures par défaut ; comme sous-répertoire, ces options sont désactivées par défaut. CYNFI_ENABLE_VULKAN est activé dans les deux cas. Adaptez CYNFI_BUILD_TESTS , CYNFI_BUILD_CLI et CYNFI_BUILD_BENCHMARKS selon les besoins. git clone https://github.com/MrMybal/CyNNL.git git -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580 git clone https://github.com/MrMybal/CyNFI.git cd CyNFI cmake --preset cpu-release -DCYNNL_DIR=../CyNNL cmake --build --preset cpu-release --parallel ctest --preset cpu-release cmake --preset vk-release -DCYNNL_DIR=../CyNNL cmake --build --preset vk-release --parallel ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation ./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi set(CYNFI_ENABLE_VULKAN OFF CACHE BOOL \"\") add_subdirectory(external/CyNFI) add_executable(my-app main.cpp) target_link_libraries(my-app PRIVATE cynfi::core)",
+      "headings": [
+        {
+          "id": "requirements",
+          "text": "Prérequis",
+          "level": 2
+        },
+        {
+          "id": "cpu-build",
+          "text": "Compilation CPU",
+          "level": 2
+        },
+        {
+          "id": "gpu-build",
+          "text": "Compilation Vulkan",
+          "level": 2
+        },
+        {
+          "id": "targets",
+          "text": "Intégration CMake",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "code-2-L1",
+        "code-2-L2",
+        "code-2-L3",
+        "code-2-L4",
+        "code-3-L1",
+        "code-3-L2",
+        "code-3-L3",
+        "code-3-L4"
+      ],
+      "searchSections": [
+        {
+          "anchor": "requirements",
+          "start": 12,
+          "end": 392
+        },
+        {
+          "anchor": "cpu-build",
+          "start": 411,
+          "end": 1351
+        },
+        {
+          "anchor": "gpu-build",
+          "start": 1373,
+          "end": 1980
+        },
+        {
+          "anchor": "targets",
+          "start": 2001,
+          "end": 3062
+        }
+      ],
+      "languages": [
+        "bash",
+        "cmake"
+      ],
+      "code": "git clone https://github.com/MrMybal/CyNNL.git\ngit -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580\ngit clone https://github.com/MrMybal/CyNFI.git\ncd CyNFI\ncmake --preset cpu-release -DCYNNL_DIR=../CyNNL\ncmake --build --preset cpu-release --parallel\nctest --preset cpu-release\ncmake --preset vk-release -DCYNNL_DIR=../CyNNL\ncmake --build --preset vk-release --parallel\n./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation\n./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi\nset(CYNFI_ENABLE_VULKAN OFF CACHE BOOL \"\")\nadd_subdirectory(external/CyNFI)\nadd_executable(my-app main.cpp)\ntarget_link_libraries(my-app PRIVATE cynfi::core)",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "ac4304640df8"
+    },
+    {
+      "id": "cpu",
+      "title": "Intégration CPU",
+      "description": "Créer une session, générer des images et réutiliser les données en continu.",
+      "section": "Intégration",
+      "order": 3,
+      "sourceRevision": "1",
+      "parent": "pipeline",
+      "locale": "fr",
+      "html": "<h2 id=\"example\">Première image analytique<a class=\"heading-anchor\" href=\"#/fr/cpu/example\" aria-label=\"Lien vers Première image analytique\">#</a></h2><p>Incluez <code>&lt;cynfi/core/session.hpp&gt;</code> et liez <code>cynfi::core</code>. Ce programme complet génère 2304 pixels depuis une paire de couleur constante. Le backend analytique ne nécessite aucun réseau entraîné.</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>cpp</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-cpp\"><span class=\"code-line\" id=\"L1\" data-line=\"1\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;cynfi/core/session.hpp></span></span></span><span class=\"code-line\" id=\"L2\" data-line=\"2\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;iostream></span></span></span><span class=\"code-line\" id=\"L3\" data-line=\"3\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;utility></span></span></span><span class=\"code-line\" id=\"L4\" data-line=\"4\"><span class=\"token macro property\"><span class=\"token directive-hash\">#</span><span class=\"token directive keyword\">include</span> <span class=\"token string\">&lt;vector></span></span></span><span class=\"code-line\" id=\"L5\" data-line=\"5\"> </span><span class=\"code-line\" id=\"L6\" data-line=\"6\"><span class=\"token keyword\">int</span> <span class=\"token function\">main</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L7\" data-line=\"7\">    cynfi<span class=\"token double-colon punctuation\">::</span>CpuNfiSessionCreateInfo info<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L8\" data-line=\"8\">    info<span class=\"token punctuation\">.</span>backend <span class=\"token operator\">=</span> cynfi<span class=\"token double-colon punctuation\">::</span>Backend<span class=\"token double-colon punctuation\">::</span>Analytical<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L9\" data-line=\"9\">    <span class=\"token keyword\">auto</span> result <span class=\"token operator\">=</span> cynfi<span class=\"token double-colon punctuation\">::</span><span class=\"token class-name\">CpuNfiSession</span><span class=\"token double-colon punctuation\">::</span><span class=\"token function\">create</span><span class=\"token punctuation\">(</span>info<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L10\" data-line=\"10\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>result<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L11\" data-line=\"11\">        std<span class=\"token double-colon punctuation\">::</span>cerr <span class=\"token operator\">&lt;&lt;</span> result<span class=\"token punctuation\">.</span><span class=\"token function\">status</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">.</span>message <span class=\"token operator\">&lt;&lt;</span> <span class=\"token char\">'\\n'</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L12\" data-line=\"12\">        <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L13\" data-line=\"13\">    <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"L14\" data-line=\"14\">    <span class=\"token keyword\">auto</span> session <span class=\"token operator\">=</span> std<span class=\"token double-colon punctuation\">::</span><span class=\"token function\">move</span><span class=\"token punctuation\">(</span>result<span class=\"token punctuation\">)</span><span class=\"token punctuation\">.</span><span class=\"token function\">value</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L15\" data-line=\"15\">    <span class=\"token keyword\">constexpr</span> <span class=\"token keyword\">unsigned</span> width <span class=\"token operator\">=</span> <span class=\"token number\">64</span><span class=\"token punctuation\">,</span> height <span class=\"token operator\">=</span> <span class=\"token number\">36</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L16\" data-line=\"16\">    std<span class=\"token double-colon punctuation\">::</span>vector<span class=\"token operator\">&lt;</span>cynfi<span class=\"token double-colon punctuation\">::</span>Float4<span class=\"token operator\">></span> <span class=\"token function\">first</span><span class=\"token punctuation\">(</span>width <span class=\"token operator\">*</span> height<span class=\"token punctuation\">,</span> <span class=\"token punctuation\">{</span><span class=\"token number\">0.2f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.4f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">0.6f</span><span class=\"token punctuation\">,</span> <span class=\"token number\">1.0f</span><span class=\"token punctuation\">}</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L17\" data-line=\"17\">    <span class=\"token keyword\">auto</span> second <span class=\"token operator\">=</span> first<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L18\" data-line=\"18\">    std<span class=\"token double-colon punctuation\">::</span>vector<span class=\"token operator\">&lt;</span>cynfi<span class=\"token double-colon punctuation\">::</span>Float4<span class=\"token operator\">></span> <span class=\"token function\">output</span><span class=\"token punctuation\">(</span>width <span class=\"token operator\">*</span> height<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L19\" data-line=\"19\">    cynfi<span class=\"token double-colon punctuation\">::</span>CpuFrameInputs inputs<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L20\" data-line=\"20\">    inputs<span class=\"token punctuation\">.</span>width <span class=\"token operator\">=</span> width<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L21\" data-line=\"21\">    inputs<span class=\"token punctuation\">.</span>height <span class=\"token operator\">=</span> height<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L22\" data-line=\"22\">    inputs<span class=\"token punctuation\">.</span>color0 <span class=\"token operator\">=</span> first<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L23\" data-line=\"23\">    inputs<span class=\"token punctuation\">.</span>color1 <span class=\"token operator\">=</span> second<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L24\" data-line=\"24\">    cynfi<span class=\"token double-colon punctuation\">::</span>FrameGenerateRequest request<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L25\" data-line=\"25\">    request<span class=\"token punctuation\">.</span>mode <span class=\"token operator\">=</span> cynfi<span class=\"token double-colon punctuation\">::</span>GenerationMode<span class=\"token double-colon punctuation\">::</span>Interpolation<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L26\" data-line=\"26\">    request<span class=\"token punctuation\">.</span>fraction <span class=\"token operator\">=</span> <span class=\"token number\">0.5f</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L27\" data-line=\"27\">    cynfi<span class=\"token double-colon punctuation\">::</span>FrameGenerateDiagnostics diagnostics<span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L28\" data-line=\"28\">    <span class=\"token keyword\">auto</span> status <span class=\"token operator\">=</span> session<span class=\"token punctuation\">.</span><span class=\"token function\">generateFrame</span><span class=\"token punctuation\">(</span>inputs<span class=\"token punctuation\">,</span> request<span class=\"token punctuation\">,</span> output<span class=\"token punctuation\">,</span> <span class=\"token operator\">&amp;</span>diagnostics<span class=\"token punctuation\">)</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L29\" data-line=\"29\">    <span class=\"token keyword\">if</span> <span class=\"token punctuation\">(</span><span class=\"token operator\">!</span>status<span class=\"token punctuation\">.</span><span class=\"token function\">ok</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span><span class=\"token punctuation\">)</span> <span class=\"token punctuation\">{</span></span><span class=\"code-line\" id=\"L30\" data-line=\"30\">        std<span class=\"token double-colon punctuation\">::</span>cerr <span class=\"token operator\">&lt;&lt;</span> status<span class=\"token punctuation\">.</span>message <span class=\"token operator\">&lt;&lt;</span> <span class=\"token char\">'\\n'</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L31\" data-line=\"31\">        <span class=\"token keyword\">return</span> <span class=\"token number\">1</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L32\" data-line=\"32\">    <span class=\"token punctuation\">}</span></span><span class=\"code-line\" id=\"L33\" data-line=\"33\">    std<span class=\"token double-colon punctuation\">::</span>cout <span class=\"token operator\">&lt;&lt;</span> output<span class=\"token punctuation\">.</span><span class=\"token function\">size</span><span class=\"token punctuation\">(</span><span class=\"token punctuation\">)</span> <span class=\"token operator\">&lt;&lt;</span> <span class=\"token string\">\" pixels generated\\n\"</span><span class=\"token punctuation\">;</span></span><span class=\"code-line\" id=\"L34\" data-line=\"34\"><span class=\"token punctuation\">}</span></span></code></pre></div><p>Contrôlez chaque <code>Result</code> ou <code>Status</code> avant de lire sa valeur. Le message d’erreur se trouve dans <code>status.message</code> ou <code>result.status().message</code>.</p>\n<h2 id=\"api\">Opérations publiques de session<a class=\"heading-anchor\" href=\"#/fr/cpu/api\" aria-label=\"Lien vers Opérations publiques de session\">#</a></h2><table>\n<thead>\n<tr>\n<th>Opération</th>\n<th>Utilisation</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CpuNfiSession::create(info)</code></td>\n<td>Créer depuis <code>CpuNfiSessionCreateInfo</code> et la configuration du pipeline</td>\n</tr>\n<tr>\n<td><code>createFromModel(pkg, backend, useEmaWeights)</code></td>\n<td>Créer depuis un paquet de modèle chargé</td>\n</tr>\n<tr>\n<td><code>setInterpNetwork(net)</code>, <code>setExtrapNetwork(net)</code></td>\n<td>Installer des réseaux CyNNL compatibles par valeur</td>\n</tr>\n<tr>\n<td><code>setBackend(backend)</code></td>\n<td>Choisir Auto, Analytical, CpuFp32, CpuFp16 ou CpuDp4a ; les choix GPU sont refusés</td>\n</tr>\n<tr>\n<td><code>generateFrame(inputs, request, output, diagnostics)</code></td>\n<td>Écrire une image dans un tableau de sortie appartenant à l’appelant</td>\n</tr>\n<tr>\n<td><code>generateMultiFrame(inputs, mode, multiplier, outputs, diagnostics)</code></td>\n<td>Remplir un vecteur d’images générées en préparant le flot une seule fois</td>\n</tr>\n</tbody></table>\n<p><code>Auto</code> choisit le chemin neuronal CPU FP32 quand le réseau nécessaire existe ; sans réseau, la reconstruction est analytique. Consultez <code>FrameGenerateDiagnostics::activeBackend</code>, <code>usedSceneCutFallback</code> et <code>usedExtrapGuardrail</code> pour comprendre le traitement réel.</p>\n<h2 id=\"streaming\">Traitement continu et durée de vie<a class=\"heading-anchor\" href=\"#/fr/cpu/streaming\" aria-label=\"Lien vers Traitement continu et durée de vie\">#</a></h2><p>Les vues d’entrée ne possèdent pas les données : gardez les tableaux valides pendant l’appel. Une session possède ses tampons de travail et réseaux ; utilisez des sessions distinctes pour le traitement simultané. Définissez <code>frameId0/1</code> avec des identifiants non nuls stables pour le contenu des images. Quand l’ancienne I1 devient la nouvelle I0, réutilisez son identifiant pour réutiliser sa pyramide de luminance. Ne réutilisez jamais un identifiant pour des pixels modifiés.</p>\n<p>Consultez le <a href=\"#/fr/pipeline/inputs\">contrat d’entrée</a> pour le mouvement, la profondeur et le HUD, puis le <a href=\"#/fr/models/loading\">chargement des modèles</a> pour passer de cet exemple analytique à l’inférence entraînée.</p>\n",
+      "text": "Première image analytique # Incluez <cynfi/core/session.hpp> et liez cynfi::core . Ce programme complet génère 2304 pixels depuis une paire de couleur constante. Le backend analytique ne nécessite aucun réseau entraîné. cpp Copier # include <cynfi/core/session.hpp> # include <iostream> # include <utility> # include <vector> int main ( ) { cynfi :: CpuNfiSessionCreateInfo info ; info . backend = cynfi :: Backend :: Analytical ; auto result = cynfi :: CpuNfiSession :: create ( info ) ; if ( ! result . ok ( ) ) { std :: cerr << result . status ( ) . message << '\\n' ; return 1 ; } auto session = std :: move ( result ) . value ( ) ; constexpr unsigned width = 64 , height = 36 ; std :: vector < cynfi :: Float4 > first ( width * height , { 0.2f , 0.4f , 0.6f , 1.0f } ) ; auto second = first ; std :: vector < cynfi :: Float4 > output ( width * height ) ; cynfi :: CpuFrameInputs inputs ; inputs . width = width ; inputs . height = height ; inputs . color0 = first ; inputs . color1 = second ; cynfi :: FrameGenerateRequest request ; request . mode = cynfi :: GenerationMode :: Interpolation ; request . fraction = 0.5f ; cynfi :: FrameGenerateDiagnostics diagnostics ; auto status = session . generateFrame ( inputs , request , output , & diagnostics ) ; if ( ! status . ok ( ) ) { std :: cerr << status . message << '\\n' ; return 1 ; } std :: cout << output . size ( ) << \" pixels generated\\n\" ; } Contrôlez chaque Result ou Status avant de lire sa valeur. Le message d’erreur se trouve dans status.message ou result.status().message . Opérations publiques de session # Opération Utilisation CpuNfiSession::create(info) Créer depuis CpuNfiSessionCreateInfo et la configuration du pipeline createFromModel(pkg, backend, useEmaWeights) Créer depuis un paquet de modèle chargé setInterpNetwork(net) , setExtrapNetwork(net) Installer des réseaux CyNNL compatibles par valeur setBackend(backend) Choisir Auto, Analytical, CpuFp32, CpuFp16 ou CpuDp4a ; les choix GPU sont refusés generateFrame(inputs, request, output, diagnostics) Écrire une image dans un tableau de sortie appartenant à l’appelant generateMultiFrame(inputs, mode, multiplier, outputs, diagnostics) Remplir un vecteur d’images générées en préparant le flot une seule fois Auto choisit le chemin neuronal CPU FP32 quand le réseau nécessaire existe ; sans réseau, la reconstruction est analytique. Consultez FrameGenerateDiagnostics::activeBackend , usedSceneCutFallback et usedExtrapGuardrail pour comprendre le traitement réel. Traitement continu et durée de vie # Les vues d’entrée ne possèdent pas les données : gardez les tableaux valides pendant l’appel. Une session possède ses tampons de travail et réseaux ; utilisez des sessions distinctes pour le traitement simultané. Définissez frameId0/1 avec des identifiants non nuls stables pour le contenu des images. Quand l’ancienne I1 devient la nouvelle I0, réutilisez son identifiant pour réutiliser sa pyramide de luminance. Ne réutilisez jamais un identifiant pour des pixels modifiés. Consultez le contrat d’entrée pour le mouvement, la profondeur et le HUD, puis le chargement des modèles pour passer de cet exemple analytique à l’inférence entraînée. #include <cynfi/core/session.hpp> #include <iostream> #include <utility> #include <vector> int main() { cynfi::CpuNfiSessionCreateInfo info; info.backend = cynfi::Backend::Analytical; auto result = cynfi::CpuNfiSession::create(info); if (!result.ok()) { std::cerr << result.status().message << '\\n'; return 1; } auto session = std::move(result).value(); constexpr unsigned width = 64, height = 36; std::vector<cynfi::Float4> first(width * height, {0.2f, 0.4f, 0.6f, 1.0f}); auto second = first; std::vector<cynfi::Float4> output(width * height); cynfi::CpuFrameInputs inputs; inputs.width = width; inputs.height = height; inputs.color0 = first; inputs.color1 = second; cynfi::FrameGenerateRequest request; request.mode = cynfi::GenerationMode::Interpolation; request.fraction = 0.5f; cynfi::FrameGenerateDiagnostics diagnostics; auto status = session.generateFrame(inputs, request, output, &diagnostics); if (!status.ok()) { std::cerr << status.message << '\\n'; return 1; } std::cout << output.size() << \" pixels generated\\n\"; }",
+      "headings": [
+        {
+          "id": "example",
+          "text": "Première image analytique",
+          "level": 2
+        },
+        {
+          "id": "api",
+          "text": "Opérations publiques de session",
+          "level": 2
+        },
+        {
+          "id": "streaming",
+          "text": "Traitement continu et durée de vie",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8",
+        "L9",
+        "L10",
+        "L11",
+        "L12",
+        "L13",
+        "L14",
+        "L15",
+        "L16",
+        "L17",
+        "L18",
+        "L19",
+        "L20",
+        "L21",
+        "L22",
+        "L23",
+        "L24",
+        "L25",
+        "L26",
+        "L27",
+        "L28",
+        "L29",
+        "L30",
+        "L31",
+        "L32",
+        "L33",
+        "L34"
+      ],
+      "searchSections": [
+        {
+          "anchor": "example",
+          "start": 28,
+          "end": 1540
+        },
+        {
+          "anchor": "api",
+          "start": 1575,
+          "end": 2494
+        },
+        {
+          "anchor": "streaming",
+          "start": 2532,
+          "end": 3176
+        }
+      ],
+      "languages": [
+        "cpp"
+      ],
+      "code": "#include <cynfi/core/session.hpp>\n#include <iostream>\n#include <utility>\n#include <vector>\n\nint main() {\n    cynfi::CpuNfiSessionCreateInfo info;\n    info.backend = cynfi::Backend::Analytical;\n    auto result = cynfi::CpuNfiSession::create(info);\n    if (!result.ok()) {\n        std::cerr << result.status().message << '\\n';\n        return 1;\n    }\n    auto session = std::move(result).value();\n    constexpr unsigned width = 64, height = 36;\n    std::vector<cynfi::Float4> first(width * height, {0.2f, 0.4f, 0.6f, 1.0f});\n    auto second = first;\n    std::vector<cynfi::Float4> output(width * height);\n    cynfi::CpuFrameInputs inputs;\n    inputs.width = width;\n    inputs.height = height;\n    inputs.color0 = first;\n    inputs.color1 = second;\n    cynfi::FrameGenerateRequest request;\n    request.mode = cynfi::GenerationMode::Interpolation;\n    request.fraction = 0.5f;\n    cynfi::FrameGenerateDiagnostics diagnostics;\n    auto status = session.generateFrame(inputs, request, output, &diagnostics);\n    if (!status.ok()) {\n        std::cerr << status.message << '\\n';\n        return 1;\n    }\n    std::cout << output.size() << \" pixels generated\\n\";\n}",
+      "assets": [],
+      "links": [
+        "#/fr/pipeline/inputs",
+        "#/fr/models/loading"
+      ],
+      "kind": "guide",
+      "revision": "ada84e0842a7"
+    },
+    {
+      "id": "models",
+      "title": "Paquets de modèles",
+      "description": "Charger, enregistrer et valider le format .cynfi versionné.",
+      "section": "Référence",
+      "order": 6,
+      "sourceRevision": "1",
+      "parent": "overview",
+      "locale": "fr",
+      "html": "<h2 id=\"loading\">Charger et enregistrer<a class=\"heading-anchor\" href=\"#/fr/models/loading\" aria-label=\"Lien vers Charger et enregistrer\">#</a></h2><p>Incluez <code>&lt;cynfi/core/format.hpp&gt;</code>. <code>loadCynfiFile(path)</code> renvoie <code>Result&lt;NfiModelPackage&gt;</code> ; contrôlez-le avant de déplacer le paquet vers <code>CpuNfiSession::createFromModel()</code>. <code>saveCynfiFile(pkg, path)</code> renvoie <code>Status</code>. Les équivalents en mémoire sont <code>deserializeCynfiModel(bytes)</code> et <code>serializeCynfiModel(pkg)</code>.</p>\n<p><code>NfiModelPackage</code> contient <code>config</code> et des instances <code>cynnl::CpuNetwork</code> d’interpolation/extrapolation optionnelles. Le contrat impose 32 entrées, 10 sorties, un encodage identité et un seul réseau ; la validation contrôle aussi la compatibilité de topologie. Utilisez <code>makeNfiNetworkConfig(preset)</code> plutôt qu’un réseau sans rapport. Choisir un backend neuronal ne fournit pas de poids entraînés.</p>\n<p>Pour Vulkan, créez la session avec la configuration voulue et envoyez le paquet avec <code>uploadModelPackage()</code>. Gardez cohérentes les configurations du modèle et de la session.</p>\n<h2 id=\"format\">Organisation binaire<a class=\"heading-anchor\" href=\"#/fr/models/format\" aria-label=\"Lien vers Organisation binaire\">#</a></h2><p>L’écriture produit le format v2 ; la lecture accepte aussi v1. Les champs sont petit-boutistes. L’en-tête de 64 octets décrit version, indicateurs, préréglage, dimensions, nombre de sections, taille totale et CRC32 de l’en-tête et du contenu. Les entrées de table occupent 32 octets ; les données des sections sont alignées sur 64 octets.</p>\n<table>\n<thead>\n<tr>\n<th>Section</th>\n<th>Contenu</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>CONF</code></td>\n<td>Configuration du pipeline, 60 octets écrits champ par champ ; booléens en u32 0/1</td>\n</tr>\n<tr>\n<td><code>NINT</code></td>\n<td>Réseau CyNNL d’interpolation sérialisé optionnel</td>\n</tr>\n<tr>\n<td><code>NEXT</code></td>\n<td>Réseau CyNNL d’extrapolation sérialisé optionnel</td>\n</tr>\n</tbody></table>\n<p>V1 stocke la configuration comme structure brute ; le lecteur de compatibilité utilise l’octet bas de chaque booléen. N’écrivez pas directement les structures de l’hôte pour produire des fichiers v2.</p>\n<h2 id=\"validation\">Validation et erreurs<a class=\"heading-anchor\" href=\"#/fr/models/validation\" aria-label=\"Lien vers Validation et erreurs\">#</a></h2><p>Le chargeur contrôle bornes des sections, CRC32, étiquettes dupliquées/inconnues, cohérence des indicateurs/préréglages, plages de configuration et compatibilité des réseaux. Il accepte une à trois sections ; une configuration valide est requise même pour un paquet uniquement analytique. L’écriture applique les mêmes contraintes de configuration et de réseau.</p>\n<p>Traitez les résultats en échec comme des erreurs ; ne poursuivez pas avec un paquet partiellement lu. Le CRC32 détecte la corruption mais n’est pas une signature d’authenticité. Échangez les modèles par des canaux de confiance et conservez l’original pendant le diagnostic.</p>\n",
+      "text": "Charger et enregistrer # Incluez <cynfi/core/format.hpp> . loadCynfiFile(path) renvoie Result<NfiModelPackage> ; contrôlez-le avant de déplacer le paquet vers CpuNfiSession::createFromModel() . saveCynfiFile(pkg, path) renvoie Status . Les équivalents en mémoire sont deserializeCynfiModel(bytes) et serializeCynfiModel(pkg) . NfiModelPackage contient config et des instances cynnl::CpuNetwork d’interpolation/extrapolation optionnelles. Le contrat impose 32 entrées, 10 sorties, un encodage identité et un seul réseau ; la validation contrôle aussi la compatibilité de topologie. Utilisez makeNfiNetworkConfig(preset) plutôt qu’un réseau sans rapport. Choisir un backend neuronal ne fournit pas de poids entraînés. Pour Vulkan, créez la session avec la configuration voulue et envoyez le paquet avec uploadModelPackage() . Gardez cohérentes les configurations du modèle et de la session. Organisation binaire # L’écriture produit le format v2 ; la lecture accepte aussi v1. Les champs sont petit-boutistes. L’en-tête de 64 octets décrit version, indicateurs, préréglage, dimensions, nombre de sections, taille totale et CRC32 de l’en-tête et du contenu. Les entrées de table occupent 32 octets ; les données des sections sont alignées sur 64 octets. Section Contenu CONF Configuration du pipeline, 60 octets écrits champ par champ ; booléens en u32 0/1 NINT Réseau CyNNL d’interpolation sérialisé optionnel NEXT Réseau CyNNL d’extrapolation sérialisé optionnel V1 stocke la configuration comme structure brute ; le lecteur de compatibilité utilise l’octet bas de chaque booléen. N’écrivez pas directement les structures de l’hôte pour produire des fichiers v2. Validation et erreurs # Le chargeur contrôle bornes des sections, CRC32, étiquettes dupliquées/inconnues, cohérence des indicateurs/préréglages, plages de configuration et compatibilité des réseaux. Il accepte une à trois sections ; une configuration valide est requise même pour un paquet uniquement analytique. L’écriture applique les mêmes contraintes de configuration et de réseau. Traitez les résultats en échec comme des erreurs ; ne poursuivez pas avec un paquet partiellement lu. Le CRC32 détecte la corruption mais n’est pas une signature d’authenticité. Échangez les modèles par des canaux de confiance et conservez l’original pendant le diagnostic.",
+      "headings": [
+        {
+          "id": "loading",
+          "text": "Charger et enregistrer",
+          "level": 2
+        },
+        {
+          "id": "format",
+          "text": "Organisation binaire",
+          "level": 2
+        },
+        {
+          "id": "validation",
+          "text": "Validation et erreurs",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "loading",
+          "start": 25,
+          "end": 888
+        },
+        {
+          "anchor": "format",
+          "start": 912,
+          "end": 1661
+        },
+        {
+          "anchor": "validation",
+          "start": 1686,
+          "end": 2321
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "e78977c73c8f"
+    },
+    {
+      "id": "overview",
+      "title": "CyNFI",
+      "description": "Choisir l’interpolation, l’extrapolation et son parcours d’intégration.",
+      "section": "Guides",
+      "order": 0,
+      "sourceRevision": "1",
+      "locale": "fr",
+      "html": "<h2 id=\"start\">Commencer<a class=\"heading-anchor\" href=\"#/fr/overview/start\" aria-label=\"Lien vers Commencer\">#</a></h2><p>CyNFI 0.1.0 est une bibliothèque C++20 de génération d’images fondée sur CyNNL 0.3.x. Elle propose un chemin CPU et un chemin Vulkan 1.3/Slang optionnel. Les sources comprennent une scène synthétique, un entraîneur et un outil de mesure. Aucun modèle préentraîné ni application graphique n’est fourni.</p>\n<ol>\n<li><a href=\"#/fr/build/cpu-build\">Compiler la bibliothèque</a>.</li>\n<li><a href=\"#/fr/cpu/example\">Générer une première image CPU</a> avec le backend analytique.</li>\n<li><a href=\"#/fr/pipeline/inputs\">Préparer les entrées du moteur</a> et intégrer l’<a href=\"#/fr/vulkan/recording\">enregistrement Vulkan</a> selon les besoins.</li>\n<li><a href=\"#/fr/training/train\">Entraîner un modèle</a>, puis <a href=\"#/fr/models/loading\">l’enregistrer ou le charger</a>.</li>\n</ol>\n<h2 id=\"modes\">Choisir un mode<a class=\"heading-anchor\" href=\"#/fr/overview/modes\" aria-label=\"Lien vers Choisir un mode\">#</a></h2><table>\n<thead>\n<tr>\n<th>Mode</th>\n<th>Images nécessaires</th>\n<th>Sens de la fraction</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Interpolation</td>\n<td>I0 antérieure et I1 postérieure</td>\n<td><code>t</code> entre 0 et 1</td>\n</tr>\n<tr>\n<td>Extrapolation</td>\n<td>Deux dernières images I0 et I1</td>\n<td><code>dt</code> après I1, borné de 0 à 1,5</td>\n</tr>\n</tbody></table>\n<p>×2 produit une image générée, ×3 deux et ×4 trois. <code>multiplierFractions()</code> renvoie 0,5 ; 1/3 et 2/3 ; ou 0,25, 0,5 et 0,75. Les API multi-images réutilisent la préparation du flot pour une même paire.</p>\n<p>L’interpolation nécessite l’image postérieure. L’extrapolation évite de l’attendre, mais conserve un coût de calcul et des artefacts de prédiction. Évaluez qualité et latence sur votre contenu réel.</p>\n<h2 id=\"reading\">Lire le manuel<a class=\"heading-anchor\" href=\"#/fr/overview/reading\" aria-label=\"Lien vers Lire le manuel\">#</a></h2><p>Parcourez l’arbre, recherchez une fonction et changez de langue entre les éditions anglaise et française complètes. Les identifiants de pages et ancres de sections sont communs aux deux langues. Le lecteur HTML fonctionne localement avec son dossier <code>DocData/</code> complet, sans serveur web. La bibliothèque est sous licence MIT ; les notices des dépendances accompagnent l’export.</p>\n",
+      "text": "Commencer # CyNFI 0.1.0 est une bibliothèque C++20 de génération d’images fondée sur CyNNL 0.3.x. Elle propose un chemin CPU et un chemin Vulkan 1.3/Slang optionnel. Les sources comprennent une scène synthétique, un entraîneur et un outil de mesure. Aucun modèle préentraîné ni application graphique n’est fourni. Compiler la bibliothèque . Générer une première image CPU avec le backend analytique. Préparer les entrées du moteur et intégrer l’ enregistrement Vulkan selon les besoins. Entraîner un modèle , puis l’enregistrer ou le charger . Choisir un mode # Mode Images nécessaires Sens de la fraction Interpolation I0 antérieure et I1 postérieure t entre 0 et 1 Extrapolation Deux dernières images I0 et I1 dt après I1, borné de 0 à 1,5 ×2 produit une image générée, ×3 deux et ×4 trois. multiplierFractions() renvoie 0,5 ; 1/3 et 2/3 ; ou 0,25, 0,5 et 0,75. Les API multi-images réutilisent la préparation du flot pour une même paire. L’interpolation nécessite l’image postérieure. L’extrapolation évite de l’attendre, mais conserve un coût de calcul et des artefacts de prédiction. Évaluez qualité et latence sur votre contenu réel. Lire le manuel # Parcourez l’arbre, recherchez une fonction et changez de langue entre les éditions anglaise et française complètes. Les identifiants de pages et ancres de sections sont communs aux deux langues. Le lecteur HTML fonctionne localement avec son dossier DocData/ complet, sans serveur web. La bibliothèque est sous licence MIT ; les notices des dépendances accompagnent l’export.",
+      "headings": [
+        {
+          "id": "start",
+          "text": "Commencer",
+          "level": 2
+        },
+        {
+          "id": "modes",
+          "text": "Choisir un mode",
+          "level": 2
+        },
+        {
+          "id": "reading",
+          "text": "Lire le manuel",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "start",
+          "start": 12,
+          "end": 543
+        },
+        {
+          "anchor": "modes",
+          "start": 562,
+          "end": 1139
+        },
+        {
+          "anchor": "reading",
+          "start": 1157,
+          "end": 1532
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/build/cpu-build",
+        "#/fr/cpu/example",
+        "#/fr/pipeline/inputs",
+        "#/fr/vulkan/recording",
+        "#/fr/training/train",
+        "#/fr/models/loading"
+      ],
+      "kind": "guide",
+      "revision": "2c3e38a1ca8c"
+    },
+    {
+      "id": "pipeline",
+      "title": "Entrées et pipeline",
+      "description": "Fournir des couleurs, profondeurs, mouvements et HUD cohérents.",
+      "section": "Intégration",
+      "order": 2,
+      "sourceRevision": "1",
+      "parent": "overview",
+      "locale": "fr",
+      "html": "<h2 id=\"inputs\">Contrat d’entrée<a class=\"heading-anchor\" href=\"#/fr/pipeline/inputs\" aria-label=\"Lien vers Contrat d’entrée\">#</a></h2><p><code>CpuFrameInputs</code> contient <code>width</code>, <code>height</code>, les champs obligatoires <code>color0</code> et <code>color1</code>, et les champs optionnels <code>depth0</code>, <code>depth1</code>, <code>mv0To1</code>, <code>mv1To0</code>, <code>mvPrev1To0</code> et <code>uiOverlay</code>. Les tableaux obligatoires et la sortie contiennent <code>width × height</code> pixels. Chaque tableau optionnel est vide ou possède exactement cette taille. Vulkan utilise des vues <code>BufferSlice</code> équivalentes.</p>\n<table>\n<thead>\n<tr>\n<th>Donnée</th>\n<th>Organisation et convention</th>\n</tr>\n</thead>\n<tbody><tr>\n<td>Couleurs / sortie / UI</td>\n<td><code>Float4</code>, RGBA32F, 16 octets par pixel</td>\n</tr>\n<tr>\n<td>Profondeur</td>\n<td><code>float</code>, linéaire de 0 proche à 1 lointain</td>\n</tr>\n<tr>\n<td>Vecteurs de mouvement</td>\n<td><code>Float2</code>, déplacement en pixels, 8 octets par pixel ; sens indiqué par le nom du champ</td>\n</tr>\n<tr>\n<td><code>uiPremultiplied</code></td>\n<td>Indique si les couleurs de la surcouche ont un alpha prémultiplié</td>\n</tr>\n</tbody></table>\n<p>Utilisez les mêmes coordonnées et dimensions pour les deux images et les entrées optionnelles. Retirez le HUD des couleurs de scène si vous le composez séparément. Convertissez une profondeur inversée ou non linéaire vers la représentation linéaire attendue.</p>\n<p>Les vecteurs NaN/Inf deviennent nuls ; les vecteurs finis sont bornés à ±8192 pixels. Les couleurs des caractéristiques sont limitées à ±65000 pour protéger le calcul FP16. Une sortie neuronale non finie déclenche le mélange analytique pour ce pixel. Les fractions doivent être finies et sont bornées à [0,1] en interpolation ou [0,1.5] en extrapolation. Ces protections ne corrigent pas des conventions d’entrée incohérentes.</p>\n<h2 id=\"stages\">Étapes de traitement<a class=\"heading-anchor\" href=\"#/fr/pipeline/stages\" aria-label=\"Lien vers Étapes de traitement\">#</a></h2><ol>\n<li>Construire une pyramide de luminance et détecter les changements de scène. Le repli sélectionne une image de référence au lieu de mélanger des scènes sans rapport.</li>\n<li>Associer mouvement du moteur et correction photométrique de 1/16 à 1/8, 1/4 puis pleine résolution, puis contrôler la cohérence bidirectionnelle.</li>\n<li>Reprojeter en privilégiant la profondeur la plus proche. La clé profondeur/erreur gagne d’abord, puis le plus petit indice source départage les égalités, ce qui rend le résultat déterministe. Collecter les échantillons par interpolation bilinéaire.</li>\n<li>Estimer la visibilité et un noyau de correction 3×3 normalisé guidé par la profondeur, avec un réseau entraîné ou des poids analytiques.</li>\n<li>Composer la surcouche UI séparée.</li>\n</ol>\n<p>Les caractéristiques neuronales ont 32 composantes. Dix logits donnent une visibilité après sigmoïde et neuf poids de noyau après softmax. La couleur reconstruite est une combinaison convexe des échantillons reprojetés ; elle ne peut pas inventer les détails absents.</p>\n<h2 id=\"comparison\">Comparer les sorties<a class=\"heading-anchor\" href=\"#/fr/pipeline/comparison\" aria-label=\"Lien vers Comparer les sorties\">#</a></h2><p>Ces images sont de véritables exports de la scène synthétique produits par l’outil de mesure, convertis sans perte de PPM en PNG. Elles illustrent une scène, sans garantir une qualité générale.</p>\n<figure data-cydoc-module=\"image\" data-cydoc-id=\"interpolation\" data-config=\"{&quot;id&quot;:&quot;interpolation&quot;,&quot;src&quot;:&quot;assets/interpolation.png&quot;,&quot;compare&quot;:&quot;assets/linear-blend.png&quot;,&quot;labels&quot;:[&quot;Interpolation CyNFI&quot;,&quot;Mélange linéaire&quot;],&quot;alt&quot;:&quot;Objets mobiles, sol, ombre et HUD dans une scène synthétique&quot;,&quot;controls&quot;:&quot;minimal&quot;}\"><img src=\"assets/interpolation.png\" alt=\"Objets mobiles, sol, ombre et HUD dans une scène synthétique\" loading=\"lazy\" decoding=\"async\"></figure><p>Déplacez la poignée pour comparer l’image générée à un simple mélange linéaire. Évaluez séparément régions nouvellement visibles, ombres mobiles, reflets et HUD sur votre moteur.</p>\n",
+      "text": "Contrat d’entrée # CpuFrameInputs contient width , height , les champs obligatoires color0 et color1 , et les champs optionnels depth0 , depth1 , mv0To1 , mv1To0 , mvPrev1To0 et uiOverlay . Les tableaux obligatoires et la sortie contiennent width × height pixels. Chaque tableau optionnel est vide ou possède exactement cette taille. Vulkan utilise des vues BufferSlice équivalentes. Donnée Organisation et convention Couleurs / sortie / UI Float4 , RGBA32F, 16 octets par pixel Profondeur float , linéaire de 0 proche à 1 lointain Vecteurs de mouvement Float2 , déplacement en pixels, 8 octets par pixel ; sens indiqué par le nom du champ uiPremultiplied Indique si les couleurs de la surcouche ont un alpha prémultiplié Utilisez les mêmes coordonnées et dimensions pour les deux images et les entrées optionnelles. Retirez le HUD des couleurs de scène si vous le composez séparément. Convertissez une profondeur inversée ou non linéaire vers la représentation linéaire attendue. Les vecteurs NaN/Inf deviennent nuls ; les vecteurs finis sont bornés à ±8192 pixels. Les couleurs des caractéristiques sont limitées à ±65000 pour protéger le calcul FP16. Une sortie neuronale non finie déclenche le mélange analytique pour ce pixel. Les fractions doivent être finies et sont bornées à [0,1] en interpolation ou [0,1.5] en extrapolation. Ces protections ne corrigent pas des conventions d’entrée incohérentes. Étapes de traitement # Construire une pyramide de luminance et détecter les changements de scène. Le repli sélectionne une image de référence au lieu de mélanger des scènes sans rapport. Associer mouvement du moteur et correction photométrique de 1/16 à 1/8, 1/4 puis pleine résolution, puis contrôler la cohérence bidirectionnelle. Reprojeter en privilégiant la profondeur la plus proche. La clé profondeur/erreur gagne d’abord, puis le plus petit indice source départage les égalités, ce qui rend le résultat déterministe. Collecter les échantillons par interpolation bilinéaire. Estimer la visibilité et un noyau de correction 3×3 normalisé guidé par la profondeur, avec un réseau entraîné ou des poids analytiques. Composer la surcouche UI séparée. Les caractéristiques neuronales ont 32 composantes. Dix logits donnent une visibilité après sigmoïde et neuf poids de noyau après softmax. La couleur reconstruite est une combinaison convexe des échantillons reprojetés ; elle ne peut pas inventer les détails absents. Comparer les sorties # Ces images sont de véritables exports de la scène synthétique produits par l’outil de mesure, convertis sans perte de PPM en PNG. Elles illustrent une scène, sans garantir une qualité générale. Déplacez la poignée pour comparer l’image générée à un simple mélange linéaire. Évaluez séparément régions nouvellement visibles, ombres mobiles, reflets et HUD sur votre moteur.",
+      "headings": [
+        {
+          "id": "inputs",
+          "text": "Contrat d’entrée",
+          "level": 2
+        },
+        {
+          "id": "stages",
+          "text": "Étapes de traitement",
+          "level": 2
+        },
+        {
+          "id": "comparison",
+          "text": "Comparer les sorties",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "inputs",
+          "start": 19,
+          "end": 1407
+        },
+        {
+          "anchor": "stages",
+          "start": 1431,
+          "end": 2428
+        },
+        {
+          "anchor": "comparison",
+          "start": 2452,
+          "end": 2824
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [
+        "assets/interpolation.png",
+        "assets/linear-blend.png"
+      ],
+      "links": [],
+      "kind": "guide",
+      "revision": "473346ee9fc2"
+    },
+    {
+      "id": "training",
+      "title": "Entraîner et évaluer",
+      "description": "Entraîner un modèle avec des séquences réservées et interpréter les résultats.",
+      "section": "Parcours",
+      "order": 5,
+      "sourceRevision": "1",
+      "parent": "overview",
+      "locale": "fr",
+      "html": "<h2 id=\"train\">Entraîner un modèle<a class=\"heading-anchor\" href=\"#/fr/training/train\" aria-label=\"Lien vers Entraîner un modèle\">#</a></h2><p>Compilez la CLI, puis lancez ce petit essai CPU depuis la racine du dépôt :</p>\n<div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"L1\" data-line=\"1\">./build/cpu-release/cynfi-train <span class=\"token parameter variable\">--backend</span> cpu <span class=\"token parameter variable\">--mode</span> both <span class=\"token parameter variable\">--preset</span> tiny <span class=\"token parameter variable\">--epochs</span> <span class=\"token number\">2</span> <span class=\"token parameter variable\">--seqs</span> <span class=\"token number\">2</span> --val-seqs <span class=\"token number\">1</span> <span class=\"token parameter variable\">--width</span> <span class=\"token number\">64</span> <span class=\"token parameter variable\">--height</span> <span class=\"token number\">36</span> <span class=\"token parameter variable\">--out</span> build/tiny.cynfi</span></code></pre></div><p>Pour l’entraînement Vulkan, utilisez l’exécutable <code>vk-release</code> et <code>--backend gpu</code> ; <code>--device</code> choisit un indice de périphérique. Sous Windows, ajoutez <code>.exe</code>. Le paquet de sortie contient les réseaux d’interpolation et/ou d’extrapolation demandés. L’entraîneur génère ses séquences 3D synthétiques ; ce n’est pas un importeur de jeux de vidéos.</p>\n<h2 id=\"options\">Options<a class=\"heading-anchor\" href=\"#/fr/training/options\" aria-label=\"Lien vers Options\">#</a></h2><table>\n<thead>\n<tr>\n<th>Option</th>\n<th>Défaut</th>\n<th>Signification</th>\n</tr>\n</thead>\n<tbody><tr>\n<td><code>--backend auto|gpu|cpu</code></td>\n<td><code>auto</code></td>\n<td>Implémentation de l’entraînement</td>\n</tr>\n<tr>\n<td><code>--mode interp|extrap|both</code></td>\n<td><code>both</code></td>\n<td>Réseaux à entraîner</td>\n</tr>\n<tr>\n<td><code>--preset tiny|balanced|ultra</code></td>\n<td><code>balanced</code></td>\n<td>Couches cachées 2×16, 2×32 ou 3×64</td>\n</tr>\n<tr>\n<td><code>--epochs</code></td>\n<td><code>20</code></td>\n<td>Nombre d’époques</td>\n</tr>\n<tr>\n<td><code>--seqs</code></td>\n<td><code>6</code></td>\n<td>Séquences d’entraînement</td>\n</tr>\n<tr>\n<td><code>--val-seqs</code></td>\n<td><code>2</code></td>\n<td>Séquences réservées ; zéro désactive cette évaluation</td>\n</tr>\n<tr>\n<td><code>--width</code>, <code>--height</code></td>\n<td><code>256</code>, <code>144</code></td>\n<td>Dimensions des images synthétiques</td>\n</tr>\n<tr>\n<td><code>--lr</code></td>\n<td><code>0.004</code></td>\n<td>Taux d’apprentissage Adam fini et positif</td>\n</tr>\n<tr>\n<td><code>--device</code></td>\n<td><code>-1</code></td>\n<td>Sélection GPU automatique ou indice positif ou nul</td>\n</tr>\n<tr>\n<td><code>--out</code></td>\n<td><code>cynfi_model.cynfi</code></td>\n<td>Fichier de modèle de sortie</td>\n</tr>\n</tbody></table>\n<h2 id=\"evaluation\">Comprendre le résultat<a class=\"heading-anchor\" href=\"#/fr/training/evaluation\" aria-label=\"Lien vers Comprendre le résultat\">#</a></h2><p>L’entraînement indique perte, durée, backend et qualité analytique/neuronale. Distinguez les résultats d’entraînement de ceux sur séquences réservées. Les fenêtres réservées ne participent jamais aux mises à jour des poids ; elles restent synthétiques et ne démontrent pas la généralisation aux jeux réels. Comparez interpolation et extrapolation séparément, notamment zones découvertes, changements d’éclairage et UI.</p>\n<p>La perte personnalisée différencie la sigmoïde de visibilité et le softmax du noyau à travers reconstruction, erreur de couleur Charbonnier et gradient spatial à quatre voisins. CyNNL 0.3 reçoit ce gradient de sortie par son API de perte externe. Les préréglages utilisent 32 caractéristiques d’entrée, 10 logits de sortie, Adam et des poids EMA.</p>\n<h2 id=\"benchmark\">Mesurer les étapes GPU<a class=\"heading-anchor\" href=\"#/fr/training/benchmark\" aria-label=\"Lien vers Mesurer les étapes GPU\">#</a></h2><div class=\"code-block\"><div class=\"code-toolbar\"><span>sh</span><button type=\"button\" data-copy-code>Copier</button></div><pre><code class=\"language-bash\"><span class=\"code-line\" id=\"code-2-L1\" data-line=\"1\">./build/vk-release/bench/cynfi-bench <span class=\"token parameter variable\">--device</span> <span class=\"token number\">0</span> <span class=\"token parameter variable\">--iters</span> <span class=\"token number\">15</span> <span class=\"token parameter variable\">--model</span> build/model.cynfi --dump-images build/ppm_dumps</span></code></pre></div><p>L’outil utilise des horodatages GPU et peut exporter des comparaisons PPM. Associez périphérique, résolution, préréglage, backend et multiplicateur aux résultats. La préparation du flot peut être partagée entre les images générées ; le temps par image varie donc entre ×2/×3/×4. Le backend analytique retire l’évaluation neuronale, mais conserve les coûts de flot, reprojection et composition.</p>\n",
+      "text": "Entraîner un modèle # Compilez la CLI, puis lancez ce petit essai CPU depuis la racine du dépôt : sh Copier ./build/cpu-release/cynfi-train --backend cpu --mode both --preset tiny --epochs 2 --seqs 2 --val-seqs 1 --width 64 --height 36 --out build/tiny.cynfi Pour l’entraînement Vulkan, utilisez l’exécutable vk-release et --backend gpu ; --device choisit un indice de périphérique. Sous Windows, ajoutez .exe . Le paquet de sortie contient les réseaux d’interpolation et/ou d’extrapolation demandés. L’entraîneur génère ses séquences 3D synthétiques ; ce n’est pas un importeur de jeux de vidéos. Options # Option Défaut Signification --backend auto|gpu|cpu auto Implémentation de l’entraînement --mode interp|extrap|both both Réseaux à entraîner --preset tiny|balanced|ultra balanced Couches cachées 2×16, 2×32 ou 3×64 --epochs 20 Nombre d’époques --seqs 6 Séquences d’entraînement --val-seqs 2 Séquences réservées ; zéro désactive cette évaluation --width , --height 256 , 144 Dimensions des images synthétiques --lr 0.004 Taux d’apprentissage Adam fini et positif --device -1 Sélection GPU automatique ou indice positif ou nul --out cynfi_model.cynfi Fichier de modèle de sortie Comprendre le résultat # L’entraînement indique perte, durée, backend et qualité analytique/neuronale. Distinguez les résultats d’entraînement de ceux sur séquences réservées. Les fenêtres réservées ne participent jamais aux mises à jour des poids ; elles restent synthétiques et ne démontrent pas la généralisation aux jeux réels. Comparez interpolation et extrapolation séparément, notamment zones découvertes, changements d’éclairage et UI. La perte personnalisée différencie la sigmoïde de visibilité et le softmax du noyau à travers reconstruction, erreur de couleur Charbonnier et gradient spatial à quatre voisins. CyNNL 0.3 reçoit ce gradient de sortie par son API de perte externe. Les préréglages utilisent 32 caractéristiques d’entrée, 10 logits de sortie, Adam et des poids EMA. Mesurer les étapes GPU # sh Copier ./build/vk-release/bench/cynfi-bench --device 0 --iters 15 --model build/model.cynfi --dump-images build/ppm_dumps L’outil utilise des horodatages GPU et peut exporter des comparaisons PPM. Associez périphérique, résolution, préréglage, backend et multiplicateur aux résultats. La préparation du flot peut être partagée entre les images générées ; le temps par image varie donc entre ×2/×3/×4. Le backend analytique retire l’évaluation neuronale, mais conserve les coûts de flot, reprojection et composition. ./build/cpu-release/cynfi-train --backend cpu --mode both --preset tiny --epochs 2 --seqs 2 --val-seqs 1 --width 64 --height 36 --out build/tiny.cynfi ./build/vk-release/bench/cynfi-bench --device 0 --iters 15 --model build/model.cynfi --dump-images build/ppm_dumps",
+      "headings": [
+        {
+          "id": "train",
+          "text": "Entraîner un modèle",
+          "level": 2
+        },
+        {
+          "id": "options",
+          "text": "Options",
+          "level": 2
+        },
+        {
+          "id": "evaluation",
+          "text": "Comprendre le résultat",
+          "level": 2
+        },
+        {
+          "id": "benchmark",
+          "text": "Mesurer les étapes GPU",
+          "level": 2
+        }
+      ],
+      "anchors": [
+        "L1",
+        "code-2-L1"
+      ],
+      "searchSections": [
+        {
+          "anchor": "train",
+          "start": 22,
+          "end": 597
+        },
+        {
+          "anchor": "options",
+          "start": 608,
+          "end": 1182
+        },
+        {
+          "anchor": "evaluation",
+          "start": 1208,
+          "end": 1973
+        },
+        {
+          "anchor": "benchmark",
+          "start": 1999,
+          "end": 2517
+        }
+      ],
+      "languages": [
+        "bash"
+      ],
+      "code": "./build/cpu-release/cynfi-train --backend cpu --mode both --preset tiny --epochs 2 --seqs 2 --val-seqs 1 --width 64 --height 36 --out build/tiny.cynfi\n./build/vk-release/bench/cynfi-bench --device 0 --iters 15 --model build/model.cynfi --dump-images build/ppm_dumps",
+      "assets": [],
+      "links": [],
+      "kind": "guide",
+      "revision": "5cc4d6179899"
+    },
+    {
+      "id": "troubleshooting",
+      "title": "Dépannage",
+      "description": "Résoudre les erreurs de configuration, backends indisponibles et artefacts.",
+      "section": "Référence",
+      "order": 7,
+      "sourceRevision": "1",
+      "parent": "overview",
+      "locale": "fr",
+      "html": "<h2 id=\"configure\">La configuration échoue<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/configure\" aria-label=\"Lien vers La configuration échoue\">#</a></h2><p>Si CMake indique que CyNNL manque ou est incompatible, pointez <code>CYNNL_DIR</code> vers des sources 0.3.x contenant <code>CMakeLists.txt</code>. Pour un paquet installé, activez <code>CYNFI_USE_INSTALLED_CYNNL=ON</code> et définissez <code>CMAKE_PREFIX_PATH</code>. Une configuration réussie expose <code>cynnl::core</code> et, pour le GPU, <code>cynnl::vk</code>.</p>\n<p>Si les dépendances de shaders ne se téléchargent pas, vérifiez la connexion et la configuration Slang de CyNNL. Utilisez le préréglage CPU pour travailler sans Vulkan. Ne transformez pas une récupération de dépendance échouée en compilation réussie par simple saut d’étape.</p>\n<h2 id=\"arguments\">Un appel renvoie InvalidArgument<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/arguments\" aria-label=\"Lien vers Un appel renvoie InvalidArgument\">#</a></h2><p>Contrôlez dimensions, tailles des tableaux, fractions finies, plages de configuration et alignement GPU. Les entrées optionnelles doivent être vides ou complètes. <code>searchRadiusCoarse</code> ne peut pas dépasser 8. Lisez le message, corrigez l’argument et utilisez un nouveau tampon de commandes après une erreur d’enregistrement GPU.</p>\n<h2 id=\"backend\">Un backend est indisponible<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/backend\" aria-label=\"Lien vers Un backend est indisponible\">#</a></h2><p>Vérifiez que le backend appartient à la session CPU ou GPU, que le réseau correspondant est chargé et que le périphérique expose les fonctions Vulkan nécessaires. Essayez <code>Analytical</code> comme référence, puis un chemin neuronal pris en charge. Consultez le backend actif et les diagnostics : Auto ne sélectionne pas toujours la même implémentation.</p>\n<h2 id=\"artifacts\">Images fantômes ou mouvement incorrect<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/artifacts\" aria-label=\"Lien vers Images fantômes ou mouvement incorrect\">#</a></h2><p>Contrôlez sens des vecteurs et unités en pixels, profondeur linéaire, dimensions concordantes et mode alpha de la surcouche. Consultez les diagnostics de changement de scène et de protection d’extrapolation. Comparez au backend analytique, inspectez les occlusions et évaluez sur du contenu réservé. L’extrapolation ne reconstitue pas chaque détail nouvellement visible ; augmenter le multiplicateur n’ajoute pas d’observations réelles.</p>\n<h2 id=\"performance\">Mesurer une intégration lente<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/performance\" aria-label=\"Lien vers Mesurer une intégration lente\">#</a></h2><p>Préparez le flot une fois par paire réelle, réutilisez-le pour toutes les fractions et évitez les lectures synchrones dans la boucle d’image. Sur CPU, des identifiants stables réutilisent les pyramides de luminance. Sur GPU, mesurez séparément les quatre étapes. Comparez chemins analytique et neuronal avec les mêmes entrées et résolution.</p>\n<h2 id=\"report\">Signaler un problème<a class=\"heading-anchor\" href=\"#/fr/troubleshooting/report\" aria-label=\"Lien vers Signaler un problème\">#</a></h2><p>Utilisez le <a href=\"https://github.com/MrMybal/CyNFI/issues\" target=\"_blank\" rel=\"noopener noreferrer\">suivi des problèmes</a>. Joignez une reproduction minimale, versions CyNFI/CyNNL, compilateur, système, dimensions, backend, périphérique/pilote si pertinent et message d’erreur. Retirez données privées et chemins propres à votre machine des pièces jointes.</p>\n",
+      "text": "La configuration échoue # Si CMake indique que CyNNL manque ou est incompatible, pointez CYNNL_DIR vers des sources 0.3.x contenant CMakeLists.txt . Pour un paquet installé, activez CYNFI_USE_INSTALLED_CYNNL=ON et définissez CMAKE_PREFIX_PATH . Une configuration réussie expose cynnl::core et, pour le GPU, cynnl::vk . Si les dépendances de shaders ne se téléchargent pas, vérifiez la connexion et la configuration Slang de CyNNL. Utilisez le préréglage CPU pour travailler sans Vulkan. Ne transformez pas une récupération de dépendance échouée en compilation réussie par simple saut d’étape. Un appel renvoie InvalidArgument # Contrôlez dimensions, tailles des tableaux, fractions finies, plages de configuration et alignement GPU. Les entrées optionnelles doivent être vides ou complètes. searchRadiusCoarse ne peut pas dépasser 8. Lisez le message, corrigez l’argument et utilisez un nouveau tampon de commandes après une erreur d’enregistrement GPU. Un backend est indisponible # Vérifiez que le backend appartient à la session CPU ou GPU, que le réseau correspondant est chargé et que le périphérique expose les fonctions Vulkan nécessaires. Essayez Analytical comme référence, puis un chemin neuronal pris en charge. Consultez le backend actif et les diagnostics : Auto ne sélectionne pas toujours la même implémentation. Images fantômes ou mouvement incorrect # Contrôlez sens des vecteurs et unités en pixels, profondeur linéaire, dimensions concordantes et mode alpha de la surcouche. Consultez les diagnostics de changement de scène et de protection d’extrapolation. Comparez au backend analytique, inspectez les occlusions et évaluez sur du contenu réservé. L’extrapolation ne reconstitue pas chaque détail nouvellement visible ; augmenter le multiplicateur n’ajoute pas d’observations réelles. Mesurer une intégration lente # Préparez le flot une fois par paire réelle, réutilisez-le pour toutes les fractions et évitez les lectures synchrones dans la boucle d’image. Sur CPU, des identifiants stables réutilisent les pyramides de luminance. Sur GPU, mesurez séparément les quatre étapes. Comparez chemins analytique et neuronal avec les mêmes entrées et résolution. Signaler un problème # Utilisez le suivi des problèmes . Joignez une reproduction minimale, versions CyNFI/CyNNL, compilateur, système, dimensions, backend, périphérique/pilote si pertinent et message d’erreur. Retirez données privées et chemins propres à votre machine des pièces jointes.",
+      "headings": [
+        {
+          "id": "configure",
+          "text": "La configuration échoue",
+          "level": 2
+        },
+        {
+          "id": "arguments",
+          "text": "Un appel renvoie InvalidArgument",
+          "level": 2
+        },
+        {
+          "id": "backend",
+          "text": "Un backend est indisponible",
+          "level": 2
+        },
+        {
+          "id": "artifacts",
+          "text": "Images fantômes ou mouvement incorrect",
+          "level": 2
+        },
+        {
+          "id": "performance",
+          "text": "Mesurer une intégration lente",
+          "level": 2
+        },
+        {
+          "id": "report",
+          "text": "Signaler un problème",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "configure",
+          "start": 26,
+          "end": 592
+        },
+        {
+          "anchor": "arguments",
+          "start": 628,
+          "end": 953
+        },
+        {
+          "anchor": "backend",
+          "start": 984,
+          "end": 1327
+        },
+        {
+          "anchor": "artifacts",
+          "start": 1369,
+          "end": 1805
+        },
+        {
+          "anchor": "performance",
+          "start": 1838,
+          "end": 2178
+        },
+        {
+          "anchor": "report",
+          "start": 2202,
+          "end": 2468
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "https://github.com/MrMybal/CyNFI/issues"
+      ],
+      "kind": "guide",
+      "revision": "2fe6f393adfc"
+    },
+    {
+      "id": "vulkan",
+      "title": "Intégration Vulkan",
+      "description": "Enregistrer la synthèse dans les tampons de commandes de l’hôte.",
+      "section": "Intégration",
+      "order": 4,
+      "sourceRevision": "1",
+      "parent": "pipeline",
+      "locale": "fr",
+      "html": "<h2 id=\"ownership\">Propriété et tampons<a class=\"heading-anchor\" href=\"#/fr/vulkan/ownership\" aria-label=\"Lien vers Propriété et tampons\">#</a></h2><p>Incluez <code>&lt;cynfi/vk/session.hpp&gt;</code> et liez <code>cynfi::vk</code>. Créez une <code>cynfi::vk::VkNfiSession</code> avec <code>create(ctx, info)</code>. La session conserve un <code>VkContext</code> CyNNL partagé mais ne possède ni le périphérique ni la file de l’hôte. Gardez ces objets valides jusqu’à la fin du travail GPU et la destruction de la session.</p>\n<p><code>VkFrameInputs</code> utilise des vues sans propriété sur des tampons de stockage, avec les <a href=\"#/fr/pipeline/inputs\">mêmes formats que le CPU</a>. Prévoyez <code>VK_BUFFER_USAGE_STORAGE_BUFFER_BIT</code>, une taille suffisante et des décalages alignés sur <code>minStorageBufferOffsetAlignment</code>. L’hôte gère allocations, durée de vie, soumission des commandes et synchronisation externe. Les lectures d’horodatage et transferts de modèles peuvent nécessiter des usages de transfert supplémentaires.</p>\n<h2 id=\"recording\">Enregistrement<a class=\"heading-anchor\" href=\"#/fr/vulkan/recording\" aria-label=\"Lien vers Enregistrement\">#</a></h2><ol>\n<li>Créez une session avec dimensions, configuration du pipeline et backend souhaité.</li>\n<li>Pour la reconstruction neuronale, chargez un paquet compatible avec <code>uploadModelPackage(queue, cmdPool, pkg)</code>. Les fonctions d’envoi effectuent un transfert synchrone.</li>\n<li>Enregistrez <code>recordPrepareFlow(cmd, inputs)</code> une fois par paire.</li>\n<li>Enregistrez <code>recordSynthesizeFrame(cmd, inputs, request, outColor)</code> pour chaque fraction et contrôlez chaque statut.</li>\n<li>Soumettez et attendez avec la synchronisation habituelle de l’hôte avant de réutiliser ou libérer les ressources.</li>\n</ol>\n<p><code>recordGenerateFrame()</code> regroupe préparation et synthèse pour une sortie. <code>recordGenerateMultiFrame()</code> fait de même pour ×2/×3/×4, avec une vue de sortie par image générée. Après une erreur, le tampon peut déjà contenir des passes : abandonnez-le au lieu de soumettre un travail partiel.</p>\n<p>Quand <code>maxFramesInFlight &gt; 0</code>, appelez <code>beginFrame(slot)</code> seulement après la fin du travail GPU précédent utilisant ce créneau. Cela recycle les pools de descripteurs sans push descriptors. Une valeur nulle conserve le recyclage implicite et convient uniquement à peu d’images simultanées.</p>\n<h2 id=\"backends\">Backends et mesures<a class=\"heading-anchor\" href=\"#/fr/vulkan/backends\" aria-label=\"Lien vers Backends et mesures\">#</a></h2><p>La session GPU accepte <code>Auto</code>, <code>Analytical</code>, <code>GpuFp16</code>, <code>GpuDp4a</code>, <code>GpuCoopMat</code> et <code>GpuCoopVec</code>. Leur prise en charge dépend du périphérique. FP16/DP4a/CoopVec utilisent l’inférence intégrée CyNNL ; CoopMat utilise un noyau CyNFI à matrices coopératives. Contrôlez le statut de création/setBackend et <code>activeBackend()</code> pour connaître le chemin sélectionné.</p>\n<p><code>VkStageTimestampSlots</code> réserve huit horodatages : flot, reprojection, mélange et UI utilisent chacun deux créneaux. Lisez les résultats après la fin du travail. Les diagnostics synchrones comme <code>readLastSceneCutStats()</code> servent à l’inspection et peuvent bloquer une boucle temps réel.</p>\n<p>Lancez les tests Vulkan avec <code>--validation</code> sur votre GPU cible. La compilation des shaders ne vérifie ni le comportement du pilote ni la synchronisation de l’application.</p>\n",
+      "text": "Propriété et tampons # Incluez <cynfi/vk/session.hpp> et liez cynfi::vk . Créez une cynfi::vk::VkNfiSession avec create(ctx, info) . La session conserve un VkContext CyNNL partagé mais ne possède ni le périphérique ni la file de l’hôte. Gardez ces objets valides jusqu’à la fin du travail GPU et la destruction de la session. VkFrameInputs utilise des vues sans propriété sur des tampons de stockage, avec les mêmes formats que le CPU . Prévoyez VK_BUFFER_USAGE_STORAGE_BUFFER_BIT , une taille suffisante et des décalages alignés sur minStorageBufferOffsetAlignment . L’hôte gère allocations, durée de vie, soumission des commandes et synchronisation externe. Les lectures d’horodatage et transferts de modèles peuvent nécessiter des usages de transfert supplémentaires. Enregistrement # Créez une session avec dimensions, configuration du pipeline et backend souhaité. Pour la reconstruction neuronale, chargez un paquet compatible avec uploadModelPackage(queue, cmdPool, pkg) . Les fonctions d’envoi effectuent un transfert synchrone. Enregistrez recordPrepareFlow(cmd, inputs) une fois par paire. Enregistrez recordSynthesizeFrame(cmd, inputs, request, outColor) pour chaque fraction et contrôlez chaque statut. Soumettez et attendez avec la synchronisation habituelle de l’hôte avant de réutiliser ou libérer les ressources. recordGenerateFrame() regroupe préparation et synthèse pour une sortie. recordGenerateMultiFrame() fait de même pour ×2/×3/×4, avec une vue de sortie par image générée. Après une erreur, le tampon peut déjà contenir des passes : abandonnez-le au lieu de soumettre un travail partiel. Quand maxFramesInFlight > 0 , appelez beginFrame(slot) seulement après la fin du travail GPU précédent utilisant ce créneau. Cela recycle les pools de descripteurs sans push descriptors. Une valeur nulle conserve le recyclage implicite et convient uniquement à peu d’images simultanées. Backends et mesures # La session GPU accepte Auto , Analytical , GpuFp16 , GpuDp4a , GpuCoopMat et GpuCoopVec . Leur prise en charge dépend du périphérique. FP16/DP4a/CoopVec utilisent l’inférence intégrée CyNNL ; CoopMat utilise un noyau CyNFI à matrices coopératives. Contrôlez le statut de création/setBackend et activeBackend() pour connaître le chemin sélectionné. VkStageTimestampSlots réserve huit horodatages : flot, reprojection, mélange et UI utilisent chacun deux créneaux. Lisez les résultats après la fin du travail. Les diagnostics synchrones comme readLastSceneCutStats() servent à l’inspection et peuvent bloquer une boucle temps réel. Lancez les tests Vulkan avec --validation sur votre GPU cible. La compilation des shaders ne vérifie ni le comportement du pilote ni la synchronisation de l’application.",
+      "headings": [
+        {
+          "id": "ownership",
+          "text": "Propriété et tampons",
+          "level": 2
+        },
+        {
+          "id": "recording",
+          "text": "Enregistrement",
+          "level": 2
+        },
+        {
+          "id": "backends",
+          "text": "Backends et mesures",
+          "level": 2
+        }
+      ],
+      "anchors": [],
+      "searchSections": [
+        {
+          "anchor": "ownership",
+          "start": 23,
+          "end": 770
+        },
+        {
+          "anchor": "recording",
+          "start": 788,
+          "end": 1899
+        },
+        {
+          "anchor": "backends",
+          "start": 1922,
+          "end": 2721
+        }
+      ],
+      "languages": [],
+      "code": "",
+      "assets": [],
+      "links": [
+        "#/fr/pipeline/inputs"
+      ],
+      "kind": "guide",
+      "revision": "b8e6f06bc9fd"
+    }
+  ]
+}

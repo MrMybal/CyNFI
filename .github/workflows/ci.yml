@@ -1,0 +1,105 @@
+name: CyNFI CI (Headless CPU + Vulkan Build)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+env:
+  # CyNNL 0.3.0 (the version CyNFI is migrated to). Bump together with the code.
+  CYNNL_REPOSITORY: ${{ github.repository_owner }}/CyNNL
+  CYNNL_REF: 48208809c274b5b555663325e891bd58ecf72580
+
+jobs:
+  cpu-headless:
+    name: Headless CPU-Only (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    steps:
+      - name: Checkout CyNFI
+        uses: actions/checkout@v4
+        with:
+          path: CyNFI
+
+      # No continue-on-error: without CyNNL there is nothing to build, and the job must fail
+      # instead of turning green after skipping every step.
+      - name: Checkout CyNNL 0.3
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CYNNL_REPOSITORY }}
+          ref: ${{ env.CYNNL_REF }}
+          path: CyNNL
+          token: ${{ secrets.CYNNL_TOKEN || github.token }}
+
+      - name: Check CyNNL checkout
+        shell: bash
+        run: test -f CyNNL/CMakeLists.txt || { echo "::error::CyNNL checkout is missing"; exit 1; }
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure (CPU-only headless)
+        working-directory: CyNFI
+        run: cmake --preset cpu-release -DCYNNL_DIR=../CyNNL
+
+      - name: Build
+        working-directory: CyNFI
+        run: cmake --build --preset cpu-release --parallel
+
+      - name: Run cynfi-tests-cpu
+        working-directory: CyNFI
+        run: ctest --preset cpu-release
+
+  vulkan-build:
+    # GitHub runners have no GPU: this job compiles every Slang kernel to SPIR-V and builds
+    # cynfi_vk, the Vulkan tests and the benchmark, so shader or host API breakage fails CI.
+    # The Vulkan tests themselves run locally (cynfi-tests-vulkan --validation).
+    name: Vulkan + Slang build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    steps:
+      - name: Checkout CyNFI
+        uses: actions/checkout@v4
+        with:
+          path: CyNFI
+
+      - name: Checkout CyNNL 0.3
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CYNNL_REPOSITORY }}
+          ref: ${{ env.CYNNL_REF }}
+          path: CyNNL
+          token: ${{ secrets.CYNNL_TOKEN || github.token }}
+
+      - name: Check CyNNL checkout
+        shell: bash
+        run: test -f CyNNL/CMakeLists.txt || { echo "::error::CyNNL checkout is missing"; exit 1; }
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      # CyNNL fetches the Vulkan headers, volk and the pinned prebuilt slangc (CYNNL_FETCH_SLANG).
+      - name: Configure (Vulkan 1.3 + Slang)
+        working-directory: CyNFI
+        run: cmake --preset vk-release -DCYNNL_DIR=../CyNNL
+
+      - name: Build (shaders, cynfi_vk, tests, bench)
+        working-directory: CyNFI
+        run: cmake --build --preset vk-release --parallel
