@@ -7,8 +7,10 @@
 #include "cynfi/core/session.hpp"
 #include "cynfi/core/synthetic_scene.hpp"
 #include "cynfi/train/trainer.hpp"
-#include "cynfi/vk/device_helper.hpp"
 #include "cynfi/vk/session.hpp"
+#include "cynfi/vk/tools/device_helper.hpp"
+#include "cynfi/vk/tools/sync_helpers.hpp"
+#include "cynnl/core/host_allocator.hpp"
 #include "cynnl/vk/inline_eval.hpp"
 
 #ifdef CYNFI_TESTS_HAVE_HEADLESS_HOST
@@ -16,6 +18,7 @@
 #endif
 
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -27,9 +30,11 @@ namespace {
 int32_t gDeviceIndex = -1;   // --device N: StandaloneVkDevice on that index (no validation layers)
 bool    gValidation  = false; // --validation (or CYNNL_VK_VALIDATION=1): Khronos validation + sync validation
 
-// Device of the tests: CyNNL 0.3's HeadlessHost when available (validation layers, CYNNL_VK_DEVICE
+// Device of the tests: CyNNL's HeadlessHost when available (validation layers, CYNNL_VK_DEVICE
 // name filter), otherwise CyNFI's StandaloneVkDevice (queryDeviceRequirements-based).
 struct TestDevice {
+    // Programs of a library built without embedded SPIR-V; declared first: destroyed last.
+    cynfi::vk::ToolSpirv spirv;
 #ifdef CYNFI_TESTS_HAVE_HEADLESS_HOST
     std::unique_ptr<cynnl::vk::HeadlessHost> host;
 #endif
@@ -38,6 +43,22 @@ struct TestDevice {
     cynfi::vk::VkContext ctx{};
     VkQueue computeQueue = VK_NULL_HANDLE;
     VkCommandPool commandPool = VK_NULL_HANDLE;
+
+    [[nodiscard]] const cynfi::vk::IShaderBinarySource* nfiSource() const noexcept {
+        return standalone ? standalone->nfiShaderSource() : spirv.nfi.get();
+    }
+
+    // The ExternalVkContext of the device (to create another VkContext on it).
+    [[nodiscard]] cynfi::vk::ExternalVkContext externalContext() const {
+#ifdef CYNFI_TESTS_HAVE_HEADLESS_HOST
+        if (host) {
+            auto ext = host->externalContext();
+            ext.shaderSource = spirv.cynnl.get();
+            return ext;
+        }
+#endif
+        return standalone->externalContext();
+    }
 
     [[nodiscard]] uint32_t validationErrors() const noexcept {
 #ifdef CYNFI_TESTS_HAVE_HEADLESS_HOST
@@ -64,6 +85,15 @@ cynfi::Result<std::unique_ptr<TestDevice>> makeTestDevice() {
         if (!h.ok()) return h.status();
         out->host = std::move(h.value());
         out->ctx = out->host->ctx();
+        auto sp = cynfi::vk::loadToolSpirv();
+        if (!sp.ok()) return sp.status();
+        out->spirv = std::move(sp.value());
+        if (out->spirv.cynnl) {
+            // cynnl_vk without embedded SPIR-V: the host's context needs CyNNL's programs.
+            auto c = cynfi::vk::VkContext::create(out->externalContext());
+            if (!c.ok()) return c.status();
+            out->ctx = std::move(c.value());
+        }
         out->computeQueue = out->host->queue();
         out->commandPool = out->host->commandPool();
         return out;
@@ -239,13 +269,15 @@ TEST_CASE("Vulkan CPU vs GPU strict parity: HybridFlow, WarpZ, Inline FP16/DP4a/
     auto& bOut = bOutRes.value();
 
     cynfi::vk::VkNfiSessionCreateInfo vkInfo{};
+
+    vkInfo.shaderSource = dev.nfiSource();
     vkInfo.width = W; vkInfo.height = H;
     vkInfo.backend = cynfi::Backend::Analytical;
     vkInfo.enableTraining = true;
     auto vkSessRes = cynfi::vk::VkNfiSession::create(dev.ctx, vkInfo);
     REQUIRE(vkSessRes.ok());
     auto& vkSess = vkSessRes.value();
-    REQUIRE(vkSess.uploadInterpNetwork(dev.computeQueue, dev.commandPool, cpuNet).ok());
+    REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess, cynfi::vk::NfiNetworkSlot::Interp, cpuNet).ok());
 
     cynfi::vk::VkFrameInputs vkIn{};
     vkIn.color0 = bCol0.value().slice();
@@ -366,7 +398,7 @@ TEST_CASE("Vulkan CPU vs GPU strict parity: HybridFlow, WarpZ, Inline FP16/DP4a/
         float rbLoss = -1.0f;
         REQUIRE(lossRb.value().downloadHost(&rbLoss, sizeof(rbLoss)).ok());
 
-        auto gpuLossRes = vkSess.readLastTrainLoss(dev.computeQueue, dev.commandPool);
+        auto gpuLossRes = cynfi::vk::readTrainLossSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess);
         REQUIRE(gpuLossRes.ok());
         CHECK(gpuLossRes.value() == rbLoss);
         auto gpuGrad = downloadVecFromGpu<float>(dev, vkSess.lastTrainOutputGradBuffer(),
@@ -414,7 +446,7 @@ TEST_CASE("Vulkan CPU vs GPU strict parity: HybridFlow, WarpZ, Inline FP16/DP4a/
     REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
         CHECK(vkSess.recordGenerateFrame(cmd, vkIn, {cynfi::GenerationMode::Interpolation, 0.25f}, bOut.slice()).ok());
     }).ok());
-    auto cutStats = vkSess.readLastSceneCutStats(dev.computeQueue, dev.commandPool);
+    auto cutStats = cynfi::vk::readSceneCutStatsSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess);
     REQUIRE(cutStats.ok());
     CHECK(cutStats.value().isSceneCut);
     auto cutOut = downloadVecFromGpu<cynfi::Float4>(dev, bOut.slice(), N);
@@ -489,13 +521,15 @@ TEST_CASE("Vulkan GPU End-to-End Validation: Interp X2/X3/X4 & Extrap X2/X3/X4 N
     REQUIRE(bOutRes.ok());
 
     cynfi::vk::VkNfiSessionCreateInfo si{};
+
+    si.shaderSource = dev.nfiSource();
     si.width = W; si.height = H;
     si.backend = cynfi::Backend::Auto;
     auto sessRes = cynfi::vk::VkNfiSession::create(dev.ctx, si);
     REQUIRE(sessRes.ok());
     auto& sess = sessRes.value();
-    REQUIRE(sess.uploadInterpNetwork(dev.computeQueue, dev.commandPool, interpNet).ok());
-    REQUIRE(sess.uploadExtrapNetwork(dev.computeQueue, dev.commandPool, extrapNet).ok());
+    REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sess, cynfi::vk::NfiNetworkSlot::Interp, interpNet).ok());
+    REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sess, cynfi::vk::NfiNetworkSlot::Extrap, extrapNet).ok());
 
     cynfi::vk::VkFrameInputs vkIn{};
     vkIn.color0 = bCol0.value().slice();
@@ -597,6 +631,7 @@ TEST_CASE("Vulkan session CyNNL 0.3 contract: Status, frames in flight, batched 
     // maxTrainPixels smaller than a frame is refused at creation (was a silent overflow before)
     {
         cynfi::vk::VkNfiSessionCreateInfo bad{};
+        bad.shaderSource = dev.nfiSource();
         bad.width = W; bad.height = H;
         bad.enableTraining = true;
         bad.maxTrainPixels = N / 2u;
@@ -607,6 +642,7 @@ TEST_CASE("Vulkan session CyNNL 0.3 contract: Status, frames in flight, batched 
     // A session without any network blends analytically (Auto and explicit GPU backends alike)
     {
         cynfi::vk::VkNfiSessionCreateInfo ni{};
+        ni.shaderSource = dev.nfiSource();
         ni.width = W; ni.height = H;
         ni.backend = cynfi::Backend::GpuCoopVec;
         auto noNet = cynfi::vk::VkNfiSession::create(dev.ctx, ni);
@@ -631,6 +667,8 @@ TEST_CASE("Vulkan session CyNNL 0.3 contract: Status, frames in flight, batched 
     auto cpuNet = std::move(netRes.value());
 
     cynfi::vk::VkNfiSessionCreateInfo si{};
+
+    si.shaderSource = dev.nfiSource();
     si.width = W; si.height = H;
     si.backend = cynfi::Backend::Auto;
     si.enableTraining = true;
@@ -638,7 +676,7 @@ TEST_CASE("Vulkan session CyNNL 0.3 contract: Status, frames in flight, batched 
     auto sessRes = cynfi::vk::VkNfiSession::create(dev.ctx, si);
     REQUIRE(sessRes.ok());
     auto& sess = sessRes.value();
-    REQUIRE(sess.uploadInterpNetwork(dev.computeQueue, dev.commandPool, cpuNet).ok());
+    REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sess, cynfi::vk::NfiNetworkSlot::Interp, cpuNet).ok());
 
     auto bCol0 = uploadVecToGpu<cynfi::Float4>(dev, f0.color); REQUIRE(bCol0.ok());
     auto bCol1 = uploadVecToGpu<cynfi::Float4>(dev, f1.color); REQUIRE(bCol1.ok());
@@ -705,6 +743,304 @@ TEST_CASE("Vulkan session CyNNL 0.3 contract: Status, frames in flight, batched 
     REQUIRE(out.ok());
     for (const auto& c : out.value()) {
         REQUIRE(std::isfinite(c.r));
+    }
+    checkNoValidationErrors(dev);
+}
+
+namespace {
+
+// A host-visible, host-coherent staging buffer the test (the "host") owns and maps.
+struct HostStaging {
+    const cynfi::vk::VkContext* ctx = nullptr;
+    cynfi::vk::GpuBuffer buf;
+    void* mapped = nullptr;
+    HostStaging() = default;
+    HostStaging(const HostStaging&) = delete;
+    HostStaging& operator=(const HostStaging&) = delete;
+    ~HostStaging() {
+        if (mapped != nullptr) ctx->table().vkUnmapMemory(ctx->device(), buf.memory());
+    }
+    [[nodiscard]] cynfi::vk::StagingRange range() const noexcept { return {buf.slice(), mapped}; }
+};
+
+std::unique_ptr<HostStaging> makeHostStaging(const TestDevice& dev, uint64_t bytes, VkBufferUsageFlags usage) {
+    auto st = std::make_unique<HostStaging>();
+    st->ctx = &dev.ctx;
+    auto b = cynfi::vk::GpuBuffer::create(dev.ctx, std::max<uint64_t>(bytes, 16u), usage,
+                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (!b.ok()) return nullptr;
+    st->buf = std::move(b.value());
+    if (dev.ctx.table().vkMapMemory(dev.ctx.device(), st->buf.memory(), st->buf.memoryOffset(), VK_WHOLE_SIZE, 0,
+                                    &st->mapped) != VK_SUCCESS) {
+        st->mapped = nullptr;
+        return nullptr;
+    }
+    return st;
+}
+
+bool sameFloats(std::span<const float> a, std::span<const float> b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+bool sameColors(std::span<const cynfi::Float4> a, std::span<const cynfi::Float4> b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(cynfi::Float4)) == 0);
+}
+
+} // namespace
+
+TEST_CASE("Vulkan host contract: record transfers, frozen weights, forced common path, SPIR-V from files") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+    using cynfi::vk::NfiNetworkSlot;
+
+    cynfi::SyntheticSceneConfig sc{};
+    sc.width = 64;
+    sc.height = 48;
+    sc.includeHud = false;
+    const uint32_t W = sc.width, H = sc.height, N = W * H;
+    const auto f0 = cynfi::renderSyntheticScene3D(0.5f, sc);
+    const auto f1 = cynfi::renderSyntheticScene3D(1.5f, sc);
+    const auto gt = cynfi::renderSyntheticScene3D(1.0f, sc);
+
+    const auto netCfg = cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 11);
+    auto netRes = cynnl::CpuNetwork::create(netCfg);
+    REQUIRE(netRes.ok());
+    const auto cpuNet = std::move(netRes.value());
+
+    auto bCol0 = uploadVecToGpu<cynfi::Float4>(dev, f0.color); REQUIRE(bCol0.ok());
+    auto bCol1 = uploadVecToGpu<cynfi::Float4>(dev, f1.color); REQUIRE(bCol1.ok());
+    auto bDep0 = uploadVecToGpu<float>(dev, f0.depth);         REQUIRE(bDep0.ok());
+    auto bDep1 = uploadVecToGpu<float>(dev, f1.depth);         REQUIRE(bDep1.ok());
+    auto bMv01 = uploadVecToGpu<cynfi::Float2>(dev, f0.mvToNext); REQUIRE(bMv01.ok());
+    auto bMv10 = uploadVecToGpu<cynfi::Float2>(dev, f1.mvToPrev); REQUIRE(bMv10.ok());
+    auto bGt   = uploadVecToGpu<cynfi::Float4>(dev, gt.color);    REQUIRE(bGt.ok());
+    auto bOut = cynfi::vk::GpuBuffer::create(dev.ctx, N * sizeof(cynfi::Float4),
+                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    REQUIRE(bOut.ok());
+    cynfi::vk::VkFrameInputs vkIn{};
+    vkIn.color0 = bCol0.value().slice();
+    vkIn.color1 = bCol1.value().slice();
+    vkIn.depth0 = bDep0.value().slice();
+    vkIn.depth1 = bDep1.value().slice();
+    vkIn.mv0To1 = bMv01.value().slice();
+    vkIn.mv1To0 = bMv10.value().slice();
+
+    auto renderFrame = [&](cynfi::vk::VkNfiSession& sess) -> std::vector<cynfi::Float4> {
+        cynfi::Status recSt = cynfi::Status::success();
+        const auto st = cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            recSt = sess.recordGenerateFrame(cmd, vkIn, {cynfi::GenerationMode::Interpolation, 0.5f}, bOut.value().slice());
+        });
+        REQUIRE(st.ok());
+        REQUIRE(recSt.ok());
+        auto out = downloadVecFromGpu<cynfi::Float4>(dev, bOut.value().slice(), N);
+        REQUIRE(out.ok());
+        return std::move(out.value());
+    };
+    auto downloadNet = [&](const cynfi::vk::VkNfiSession& sess, NfiNetworkSlot slot) -> cynnl::CpuNetwork {
+        auto dst = cynnl::CpuNetwork::create(cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 999));
+        REQUIRE(dst.ok());
+        const uint64_t bytes = sess.downloadStagingBytes(slot);
+        REQUIRE(bytes > 0u);
+        auto stg = makeHostStaging(dev, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        REQUIRE(stg != nullptr);
+        cynfi::Status recSt = cynfi::Status::success();
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            recSt = sess.recordDownloadNetwork(cmd, slot, stg->buf.slice());
+        }).ok());
+        REQUIRE(recSt.ok());
+        REQUIRE(sess.applyDownloadNetwork(slot, stg->mapped, bytes, dst.value()).ok());
+        return std::move(dst.value());
+    };
+
+    // --- 1. Upload recorded into the host's command buffer, staging owned by the host ---------------
+    auto infoA = cynfi::vk::VkNfiSessionCreateInfo{};
+    infoA.shaderSource = dev.nfiSource();
+    infoA.width = W; infoA.height = H;
+    infoA.backend = cynfi::Backend::GpuFp16;
+    auto sessARes = cynfi::vk::VkNfiSession::create(dev.ctx, infoA);
+    REQUIRE(sessARes.ok());
+    auto& sessA = sessARes.value();
+    CHECK(sessA.uploadStagingBytes(NfiNetworkSlot::Interp) == 0u); // no network yet
+    auto stagingBytes = sessA.prepareNetwork(NfiNetworkSlot::Interp, cpuNet.config());
+    REQUIRE(stagingBytes.ok());
+    CHECK(stagingBytes.value() == sessA.uploadStagingBytes(NfiNetworkSlot::Interp));
+    auto upStg = makeHostStaging(dev, stagingBytes.value(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    REQUIRE(upStg != nullptr);
+    {
+        cynfi::Status recSt = cynfi::Status::success();
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            // Too small a staging range is refused and records nothing.
+            cynfi::vk::StagingRange tiny{upStg->buf.slice(0, 16), upStg->mapped};
+            CHECK_FALSE(sessA.recordUploadNetwork(cmd, NfiNetworkSlot::Interp, cpuNet, tiny).ok());
+            recSt = sessA.recordUploadNetwork(cmd, NfiNetworkSlot::Interp, cpuNet, upStg->range());
+        }).ok());
+        REQUIRE(recSt.ok());
+    }
+    CHECK(sessA.hasInterpNetwork());
+    CHECK(sessA.activeBackend() == cynfi::Backend::GpuFp16);
+    const auto frameA = renderFrame(sessA);
+
+    // Same network through the synchronous tool helper: same frame, bit for bit.
+    auto infoB = infoA;
+    auto sessBRes = cynfi::vk::VkNfiSession::create(dev.ctx, infoB);
+    REQUIRE(sessBRes.ok());
+    REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sessBRes.value(),
+                                         NfiNetworkSlot::Interp, cpuNet).ok());
+    CHECK(sameColors(frameA, renderFrame(sessBRes.value())));
+
+    // --- 2. Download recorded + applied after the wait: the exact weights --------------------------
+    {
+        const auto back = downloadNet(sessA, NfiNetworkSlot::Interp);
+        CHECK(sameFloats(back.mlpMasterParams(), cpuNet.mlpMasterParams()));
+    }
+
+    // --- 3. Reinitialize to a known state (seed) -------------------------------------------------
+    {
+        cynfi::Status recSt = cynfi::Status::success();
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            recSt = sessA.recordReinitializeNetwork(cmd, NfiNetworkSlot::Interp, upStg->range(), 5u);
+        }).ok());
+        REQUIRE(recSt.ok());
+        auto ref = cynnl::CpuNetwork::create(cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 5));
+        REQUIRE(ref.ok());
+        const auto back = downloadNet(sessA, NfiNetworkSlot::Interp);
+        CHECK(sameFloats(back.mlpMasterParams(), ref.value().mlpMasterParams()));
+        // ... and back to the trained weights for the next checks.
+        REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sessA,
+                                             NfiNetworkSlot::Interp, cpuNet).ok());
+        CHECK(sameColors(frameA, renderFrame(sessA)));
+    }
+
+    // --- 4. Frozen weights: train steps change nothing, frames repeat exactly ---------------------
+    {
+        auto infoT = infoA;
+        infoT.enableTraining = true;
+        infoT.deterministicTraining = true;
+        auto sessTRes = cynfi::vk::VkNfiSession::create(dev.ctx, infoT);
+        REQUIRE(sessTRes.ok());
+        auto& sessT = sessTRes.value();
+        REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sessT,
+                                             NfiNetworkSlot::Interp, cpuNet).ok());
+        const auto before = renderFrame(sessT);
+        CHECK(sameColors(before, frameA));
+        auto trainSteps = [&](uint32_t n) {
+            cynfi::Status recSt = cynfi::Status::success();
+            REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+                for (uint32_t k = 0; k < n && recSt.ok(); ++k) {
+                    recSt = sessT.recordTrainStepFromWarp(cmd, sessT.lastWarp0Buffer(), sessT.lastWarp1Buffer(),
+                                                          sessT.lastWarpAuxBuffer(), bGt.value().slice(), 0.5f,
+                                                          cynfi::GenerationMode::Interpolation, {});
+                }
+            }).ok());
+            REQUIRE(recSt.ok());
+        };
+        sessT.setWeightsFrozen(true);
+        CHECK(sessT.weightsFrozen());
+        trainSteps(3);
+        CHECK(sameFloats(downloadNet(sessT, NfiNetworkSlot::Interp).mlpMasterParams(), cpuNet.mlpMasterParams()));
+        CHECK(sameColors(renderFrame(sessT), before));
+        sessT.setWeightsFrozen(false);
+        trainSteps(3);
+        CHECK_FALSE(sameFloats(downloadNet(sessT, NfiNetworkSlot::Interp).mlpMasterParams(), cpuNet.mlpMasterParams()));
+    }
+
+    // --- 5. Two paths: chosen from what the device enabled, common path forced by the host --------
+    {
+        auto infoAuto = infoA;
+        infoAuto.backend = cynfi::Backend::Auto;
+        auto sessAutoRes = cynfi::vk::VkNfiSession::create(dev.ctx, infoAuto);
+        REQUIRE(sessAutoRes.ok());
+        REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sessAutoRes.value(),
+                                             NfiNetworkSlot::Interp, cpuNet).ok());
+        const auto autoBackend = sessAutoRes.value().activeBackend(NfiNetworkSlot::Interp);
+        const auto frameAuto = renderFrame(sessAutoRes.value());
+
+        auto ext = dev.externalContext();
+        ext.disableCooperativeVector = true;
+        ext.disableCooperativeMatrix = true;
+        auto ctxCommonRes = cynfi::vk::VkContext::create(ext);
+        REQUIRE(ctxCommonRes.ok());
+        const auto& capsCommon = ctxCommonRes.value().capabilities();
+        CHECK_FALSE(capsCommon.supportsCoopVec);
+        CHECK_FALSE(capsCommon.canUseCoopMat16x16x16);
+        CHECK(capsCommon.coopVecDisabledByHost == dev.ctx.capabilities().supportsCoopVec);
+
+        auto sessCommonRes = cynfi::vk::VkNfiSession::create(ctxCommonRes.value(), infoAuto);
+        REQUIRE(sessCommonRes.ok());
+        REQUIRE(cynfi::vk::uploadNetworkSync(ctxCommonRes.value(), dev.computeQueue, dev.commandPool,
+                                             sessCommonRes.value(), NfiNetworkSlot::Interp, cpuNet).ok());
+        const auto commonBackend = sessCommonRes.value().activeBackend(NfiNetworkSlot::Interp);
+        CHECK(commonBackend == cynfi::Backend::GpuFp16);
+        const auto frameCommon = renderFrame(sessCommonRes.value());
+        // The forced common path is the FP16 path, bit for bit.
+        CHECK(sameColors(frameCommon, frameA));
+        const double diff = meanAbsColorDiff(frameAuto, frameCommon);
+        std::cout << "  [Two paths] device path = " << cynfi::backendName(autoBackend)
+                  << ", forced common path = " << cynfi::backendName(commonBackend)
+                  << ", mean |diff| = " << diff << "\n";
+        CHECK(diff < 1e-3);
+    }
+
+    // --- 6. SPIR-V given by the host (files written by the build) ----------------------------------
+    {
+        cynfi::vk::NfiSpirvLibrary lib;
+        CHECK_FALSE(lib.add("not_a_cynfi_program", std::span<const uint32_t>{}).ok());
+        const std::vector<uint32_t> notSpirv{1u, 2u, 3u, 4u, 5u};
+        CHECK_FALSE(lib.add("luma_down4", notSpirv).ok());
+        auto n = lib.loadDirectory(CYNFI_TEST_NFI_SPIRV_DIR, true);
+        INFO("loadDirectory: " << (n.ok() ? std::string("ok") : n.status().message));
+        REQUIRE(n.ok());
+        CHECK(n.value() == cynfi::vk::nfiSpirvPrograms().size());
+        CHECK(lib.size() == n.value());
+        for (const auto& prog : cynfi::vk::nfiSpirvPrograms()) {
+            CHECK(cynfi::vk::findNfiSpirvProgram(prog.name) == &prog);
+            CHECK_FALSE(lib.spirv(prog.name).empty());
+            if (cynfi::vk::hasEmbeddedNfiSpirv()) {
+                CHECK(lib.spirv(prog.name).size() == cynfi::vk::embeddedNfiSpirv(prog.name).size());
+            }
+        }
+
+        auto infoF = infoA;
+        infoF.shaderSource = &lib;
+        const auto memBefore = cynnl::hostMemoryStats().allocatedBytes;
+        {
+            auto sessFRes = cynfi::vk::VkNfiSession::create(dev.ctx, infoF);
+            REQUIRE(sessFRes.ok());
+            CHECK(cynnl::hostMemoryStats().allocatedBytes > memBefore); // the session lives in host memory
+            REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sessFRes.value(),
+                                                 NfiNetworkSlot::Interp, cpuNet).ok());
+            CHECK(sameColors(renderFrame(sessFRes.value()), frameA));
+        }
+        CHECK(cynnl::hostMemoryStats().allocatedBytes == memBefore); // nothing kept after destruction
+
+        if (!cynfi::vk::hasEmbeddedNfiSpirv()) {
+            // Without embedded SPIR-V, a source missing a Required program makes create fail.
+            cynfi::vk::NfiSpirvLibrary partial;
+            REQUIRE(partial.add("luma_down4", lib.spirv("luma_down4")).ok());
+            auto infoP = infoA;
+            infoP.shaderSource = &partial;
+            CHECK_FALSE(cynfi::vk::VkNfiSession::create(dev.ctx, infoP).ok());
+        }
+    }
+
+    // --- 7. Scene-cut statistics: recorded readback + decode --------------------------------------
+    {
+        auto stg = makeHostStaging(dev, cynfi::vk::VkNfiSession::kSceneCutStatsBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        REQUIRE(stg != nullptr);
+        (void)renderFrame(sessA);
+        cynfi::Status recSt = cynfi::Status::success();
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            recSt = sessA.recordSceneCutStatsReadback(cmd, stg->buf.slice());
+        }).ok());
+        REQUIRE(recSt.ok());
+        auto stats = cynfi::vk::VkNfiSession::decodeSceneCutStats(stg->mapped, cynfi::vk::VkNfiSession::kSceneCutStatsBytes);
+        REQUIRE(stats.ok());
+        CHECK_FALSE(stats.value().isSceneCut);
+        CHECK(std::isfinite(stats.value().meanLuma0));
+        CHECK_FALSE(cynfi::vk::VkNfiSession::decodeSceneCutStats(stg->mapped, 4u).ok());
     }
     checkNoValidationErrors(dev);
 }

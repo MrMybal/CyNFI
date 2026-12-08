@@ -15,7 +15,7 @@
 #include <numeric>
 
 #ifdef CYNFI_HAS_VULKAN
-#include "cynfi/vk/session.hpp"
+#include "cynfi/train/trainer_gpu.hpp"
 #endif
 
 namespace cynfi {

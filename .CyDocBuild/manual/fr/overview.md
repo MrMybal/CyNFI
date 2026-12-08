@@ -4,12 +4,12 @@ title: CyNFI
 description: Choisir l’interpolation, l’extrapolation et son parcours d’intégration.
 section: Guides
 order: 0
-sourceRevision: 1
+sourceRevision: 2
 ---
 
 ## Commencer {#start}
 
-CyNFI 0.1.0 est une bibliothèque C++20 de génération d’images fondée sur CyNNL 0.3.x. Elle propose un chemin CPU et un chemin Vulkan 1.3/Slang optionnel. Les sources comprennent une scène synthétique, un entraîneur et un outil de mesure. Aucun modèle préentraîné ni application graphique n’est fourni.
+CyNFI 0.2.0 est une bibliothèque C++20 de génération d’images fondée sur CyNNL 0.4.x. Elle propose un chemin CPU et un chemin Vulkan 1.3/Slang optionnel. Les sources comprennent une scène synthétique, un entraîneur et un outil de mesure. Aucun modèle préentraîné ni application graphique n’est fourni.
 
 1. [Compiler la bibliothèque](doc:build#cpu-build).
 2. [Générer une première image CPU](doc:cpu#example) avec le backend analytique.

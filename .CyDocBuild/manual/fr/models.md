@@ -4,7 +4,7 @@ title: Paquets de modèles
 description: Charger, enregistrer et valider le format .cynfi versionné.
 section: Référence
 order: 6
-sourceRevision: 1
+sourceRevision: 2
 parent: overview
 ---
 
@@ -14,7 +14,7 @@ Incluez `<cynfi/core/format.hpp>`. `loadCynfiFile(path)` renvoie `Result<NfiMode
 
 `NfiModelPackage` contient `config` et des instances `cynnl::CpuNetwork` d’interpolation/extrapolation optionnelles. Le contrat impose 32 entrées, 10 sorties, un encodage identité et un seul réseau ; la validation contrôle aussi la compatibilité de topologie. Utilisez `makeNfiNetworkConfig(preset)` plutôt qu’un réseau sans rapport. Choisir un backend neuronal ne fournit pas de poids entraînés.
 
-Pour Vulkan, créez la session avec la configuration voulue et envoyez le paquet avec `uploadModelPackage()`. Gardez cohérentes les configurations du modèle et de la session.
+Pour Vulkan, créez la session avec la configuration voulue et dimensionnez une zone de transfert avec `prepareModelPackage()` puis enregistrez le transfert avec `recordUploadModelPackage()` (les outils peuvent utiliser `uploadModelPackageSync()` de `cynfi::vk_tools`). Gardez cohérentes les configurations du modèle et de la session.
 
 ## Organisation binaire {#format}
 

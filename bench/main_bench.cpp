@@ -5,8 +5,9 @@
 #include "cynfi/core/optical_flow.hpp"
 #include "cynfi/core/synthetic_scene.hpp"
 #include "cynfi/train/trainer.hpp"
-#include "cynfi/vk/device_helper.hpp"
 #include "cynfi/vk/session.hpp"
+#include "cynfi/vk/tools/device_helper.hpp"
+#include "cynfi/vk/tools/sync_helpers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -176,11 +177,12 @@ void dumpComparisonImages(const cynfi::vk::StandaloneVkDevice& dev,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), "bOut");
 
     cynfi::vk::VkNfiSessionCreateInfo si{};
+    si.shaderSource = dev.nfiShaderSource();
     si.width = W; si.height = H;
     si.config = pkg.config;
     si.backend = cynfi::Backend::Auto;
     auto sess = valueOrExit(cynfi::vk::VkNfiSession::create(dev.ctx, si), "sess");
-    (void)sess.uploadModelPackage(dev.computeQueue, dev.commandPool, pkg);
+    (void)cynfi::vk::uploadModelPackageSync(dev.ctx, dev.computeQueue, dev.commandPool, sess, pkg);
 
     cynfi::vk::VkFrameInputs vkIn{};
     vkIn.color0 = bCol0.slice(); vkIn.color1 = bCol1.slice();
@@ -434,6 +436,7 @@ int main(int argc, char** argv) {
         vkIn.uiOverlay = bUi.slice();
 
         cynfi::vk::VkNfiSessionCreateInfo si{};
+        si.shaderSource = dev.nfiShaderSource();
         si.width = res.w; si.height = res.h;
         si.enableTraining = false;
         si.config.warp.extrapMaxSafeFlowPx = 320.0f; // Scale guardrail cleanly for 1080p/1440p benchmarks
@@ -460,9 +463,9 @@ int main(int argc, char** argv) {
             for (auto preset : presets) {
                 auto net = valueOrExit(cynnl::CpuNetwork::create(cynfi::makeNfiNetworkConfig(preset, 42)), "net");
                 if (mode == cynfi::GenerationMode::Interpolation) {
-                    (void)sess.uploadInterpNetwork(dev.computeQueue, dev.commandPool, net);
+                    (void)cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sess, cynfi::vk::NfiNetworkSlot::Interp, net);
                 } else {
-                    (void)sess.uploadExtrapNetwork(dev.computeQueue, dev.commandPool, net);
+                    (void)cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sess, cynfi::vk::NfiNetworkSlot::Extrap, net);
                 }
 
                 for (auto b : backends) {

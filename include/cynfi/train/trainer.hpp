@@ -73,7 +73,7 @@ struct NfiTrainReport {
 // window has ended (no GT frame is shared with the training set).
 [[nodiscard]] std::vector<NfiTrainSample> buildSyntheticValidationDataset(const NfiTrainConfig& cfg);
 
-// End-to-end C++20 trainer (CPU or Vulkan GPU via CyNNL 0.3).
+// End-to-end C++20 trainer (CPU, or Vulkan GPU through cynfi/train/trainer_gpu.hpp when CYNFI_HAS_VULKAN).
 // Trains the requested mode (Interpolation or Extrapolation) and returns the trained CpuNetwork + metrics.
 [[nodiscard]] Result<std::pair<cynnl::CpuNetwork, NfiTrainReport>> trainNfiModel(const NfiTrainConfig& cfg);
 

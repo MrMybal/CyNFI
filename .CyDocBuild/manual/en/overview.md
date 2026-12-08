@@ -4,12 +4,12 @@ title: CyNFI
 description: Choose interpolation, extrapolation and your integration path.
 section: Guides
 order: 0
-revision: 1
+revision: 2
 ---
 
 ## Start here {#start}
 
-CyNFI 0.1.0 is a C++20 library for frame generation, built on CyNNL 0.3.x. It has a pure CPU path and an optional Vulkan 1.3/Slang path. The source distribution includes a synthetic scene, a trainer and a benchmark. It does not include a pretrained model or a graphical application.
+CyNFI 0.2.0 is a C++20 library for frame generation, built on CyNNL 0.4.x. It has a pure CPU path and an optional Vulkan 1.3/Slang path. The source distribution includes a synthetic scene, a trainer and a benchmark. It does not include a pretrained model or a graphical application.
 
 1. [Build the library](doc:build#cpu-build).
 2. [Generate your first CPU frame](doc:cpu#example) with the analytical backend.

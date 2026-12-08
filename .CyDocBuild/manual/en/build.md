@@ -4,23 +4,23 @@ title: Build and integrate
 description: Configure CPU or Vulkan and select the CMake targets.
 section: Getting started
 order: 1
-revision: 1
+revision: 2
 parent: overview
 ---
 
 ## Requirements {#requirements}
 
-Use CMake 3.24+, Ninja, a C++20 compiler and CyNNL 0.3.x. Windows needs an x64 Visual Studio developer shell for MSVC. Linux needs a C++20 toolchain. Initial configuration downloads doctest for tests and Vulkan/Slang dependencies for the GPU build. Windows and Linux are CI targets; other platforms need separate validation.
+Use CMake 3.24+, Ninja, a C++20 compiler and CyNNL 0.4.x. Windows needs an x64 Visual Studio developer shell for MSVC. Linux needs a C++20 toolchain. Configuration downloads nothing: doctest is in `third_party/`, and CyNNL ships the Vulkan headers and volk and resolves the pinned slangc. For an engine build, add `-DCYNFI_CYNGINE_TIER=<Debug|Development|Test|Shipping>` with the engine toolchain file (see `docs/BuildManifest.md`). Windows and Linux are CI targets; other platforms need separate validation.
 
 ## CPU build {#cpu-build}
 
-The CyNNL repository is currently private. Obtain source access or use an installed CyNNL 0.3 package as described below. GitHub Actions uses the `CYNNL_TOKEN` repository secret for access to this dependency.
+The CyNNL repository is currently private. Obtain source access or use an installed CyNNL 0.4 package as described below. GitHub Actions uses the `CYNNL_TOKEN` repository secret for access to this dependency.
 
-CyNNL 0.2 is incompatible. These clone commands require the pinned 0.3 commit to be available remotely. Until it is published, use a local CyNNL 0.3 checkout through `CYNNL_DIR` or an installed 0.3 package. Remote CI depends on that publication.
+CyNNL 0.3 and earlier are incompatible. These clone commands require the pinned 0.4 commit to be available remotely. Until it is published, use a local CyNNL 0.4 checkout through `CYNNL_DIR` or an installed 0.4 package. Remote CI depends on that publication.
 
 ```sh
 git clone https://github.com/MrMybal/CyNNL.git
-git -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580
+git -C CyNNL checkout 4b3812b8ad0faa3276dbea9f70422735d066866f
 git clone https://github.com/MrMybal/CyNFI.git
 cd CyNFI
 cmake --preset cpu-release -DCYNNL_DIR=../CyNNL
@@ -50,7 +50,7 @@ add_executable(my-app main.cpp)
 target_link_libraries(my-app PRIVATE cynfi::core)
 ```
 
-Set `CYNNL_DIR` to the CyNNL 0.3 source directory, or select `CYNFI_USE_INSTALLED_CYNNL=ON` and configure `CMAKE_PREFIX_PATH` for an installed package. If the parent already defines `cynnl::core`, CyNFI reuses it.
+Set `CYNNL_DIR` to the CyNNL 0.4 source directory, or select `CYNFI_USE_INSTALLED_CYNNL=ON` and configure `CMAKE_PREFIX_PATH` for an installed package. If the parent already defines `cynnl::core`, CyNFI reuses it.
 
 | Target | Purpose |
 | --- | --- |

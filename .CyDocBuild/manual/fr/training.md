@@ -4,7 +4,7 @@ title: Entraîner et évaluer
 description: Entraîner un modèle avec des séquences réservées et interpréter les résultats.
 section: Parcours
 order: 5
-sourceRevision: 1
+sourceRevision: 2
 parent: overview
 ---
 
@@ -37,7 +37,7 @@ Pour l’entraînement Vulkan, utilisez l’exécutable `vk-release` et `--backe
 
 L’entraînement indique perte, durée, backend et qualité analytique/neuronale. Distinguez les résultats d’entraînement de ceux sur séquences réservées. Les fenêtres réservées ne participent jamais aux mises à jour des poids ; elles restent synthétiques et ne démontrent pas la généralisation aux jeux réels. Comparez interpolation et extrapolation séparément, notamment zones découvertes, changements d’éclairage et UI.
 
-La perte personnalisée différencie la sigmoïde de visibilité et le softmax du noyau à travers reconstruction, erreur de couleur Charbonnier et gradient spatial à quatre voisins. CyNNL 0.3 reçoit ce gradient de sortie par son API de perte externe. Les préréglages utilisent 32 caractéristiques d’entrée, 10 logits de sortie, Adam et des poids EMA.
+La perte personnalisée différencie la sigmoïde de visibilité et le softmax du noyau à travers reconstruction, erreur de couleur Charbonnier et gradient spatial à quatre voisins. CyNNL 0.4 reçoit ce gradient de sortie par son API de perte externe. Les préréglages utilisent 32 caractéristiques d’entrée, 10 logits de sortie, Adam et des poids EMA.
 
 ## Mesurer les étapes GPU {#benchmark}
 

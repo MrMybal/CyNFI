@@ -4,15 +4,15 @@ title: Dépannage
 description: Résoudre les erreurs de configuration, backends indisponibles et artefacts.
 section: Référence
 order: 7
-sourceRevision: 1
+sourceRevision: 2
 parent: overview
 ---
 
 ## La configuration échoue {#configure}
 
-Si CMake indique que CyNNL manque ou est incompatible, pointez `CYNNL_DIR` vers des sources 0.3.x contenant `CMakeLists.txt`. Pour un paquet installé, activez `CYNFI_USE_INSTALLED_CYNNL=ON` et définissez `CMAKE_PREFIX_PATH`. Une configuration réussie expose `cynnl::core` et, pour le GPU, `cynnl::vk`.
+Si CMake indique que CyNNL manque ou est incompatible, pointez `CYNNL_DIR` vers des sources 0.4.x contenant `CMakeLists.txt`. Pour un paquet installé, activez `CYNFI_USE_INSTALLED_CYNNL=ON` et définissez `CMAKE_PREFIX_PATH`. Une configuration réussie expose `cynnl::core` et, pour le GPU, `cynnl::vk`.
 
-Si les dépendances de shaders ne se téléchargent pas, vérifiez la connexion et la configuration Slang de CyNNL. Utilisez le préréglage CPU pour travailler sans Vulkan. Ne transformez pas une récupération de dépendance échouée en compilation réussie par simple saut d’étape.
+Si slangc est introuvable, définissez `CYNNL_SLANGC_PATH` ou vérifiez la configuration Slang de CyNNL. Avec `CYNFI_EMBED_SPIRV=OFF`, une session dont la `shaderSource` n’a pas un programme requis échoue avec `Unsupported` ; chargez le dossier indiqué par `CYNFI_SPIRV_OUTPUT_DIR`. Utilisez le préréglage CPU pour travailler sans Vulkan. Ne transformez pas une récupération de dépendance échouée en compilation réussie par simple saut d’étape.
 
 ## Un appel renvoie InvalidArgument {#arguments}
 

@@ -4,7 +4,7 @@ title: Train and evaluate
 description: Train a model with held-out sequences and interpret the results.
 section: Workflows
 order: 5
-revision: 1
+revision: 2
 parent: overview
 ---
 
@@ -37,7 +37,7 @@ For Vulkan training, use the `vk-release` executable and `--backend gpu`; `--dev
 
 Training reports loss, time, backend, analytical quality and neural quality. Keep training-set and held-out figures separate. The held-out windows never participate in weight updates; they remain synthetic and do not establish generalization to real games. Compare interpolation and extrapolation separately, including disocclusions, shading changes and UI.
 
-The custom loss differentiates visibility sigmoid and kernel softmax through reconstruction, Charbonnier color error and a four-neighbor spatial gradient term. CyNNL 0.3 consumes the output gradient through its external-loss training API. Presets use 32 input features, 10 output logits, Adam and EMA weights.
+The custom loss differentiates visibility sigmoid and kernel softmax through reconstruction, Charbonnier color error and a four-neighbor spatial gradient term. CyNNL 0.4 consumes the output gradient through its external-loss training API. Presets use 32 input features, 10 output logits, Adam and EMA weights.
 
 ## Measure GPU stages {#benchmark}
 

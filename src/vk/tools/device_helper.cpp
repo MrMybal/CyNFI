@@ -1,12 +1,58 @@
 // Copyright (c) 2026 CyNFI Contributors
 // SPDX-License-Identifier: MIT
 
-#include "cynfi/vk/device_helper.hpp"
+#include "cynfi/vk/tools/device_helper.hpp"
 
+#include <cstdlib>
 #include <string>
 #include <vector>
 
+#ifndef CYNFI_TOOLS_NFI_SPIRV_DIR
+#define CYNFI_TOOLS_NFI_SPIRV_DIR ""
+#endif
+#ifndef CYNFI_TOOLS_CYNNL_SPIRV_DIR
+#define CYNFI_TOOLS_CYNNL_SPIRV_DIR ""
+#endif
+
 namespace cynfi::vk {
+
+namespace {
+std::filesystem::path spirvDir(const char* envName, const char* builtDir) {
+    if (const char* env = std::getenv(envName); env != nullptr && env[0] != '\0') return env;
+    return builtDir;
+}
+} // namespace
+
+Result<ToolSpirv> loadToolSpirv() {
+    ToolSpirv out;
+    if (!cynnl::vk::hasEmbeddedSpirv()) {
+        out.cynnl = std::make_unique<cynnl::vk::SpirvLibrary>();
+        auto n = out.cynnl->loadDirectory(spirvDir("CYNNL_SPIRV_DIR", CYNFI_TOOLS_CYNNL_SPIRV_DIR), true);
+        if (!n.ok()) return n.status();
+    }
+    if (!hasEmbeddedNfiSpirv()) {
+        out.nfi = std::make_unique<NfiSpirvLibrary>();
+        auto n = out.nfi->loadDirectory(spirvDir("CYNFI_SPIRV_DIR", CYNFI_TOOLS_NFI_SPIRV_DIR), true);
+        if (!n.ok()) return n.status();
+    }
+    return out;
+}
+
+ExternalVkContext StandaloneVkDevice::externalContext() const noexcept {
+    ExternalVkContext ext{};
+    ext.instance = instance;
+    ext.physicalDevice = physicalDevice;
+    ext.device = device;
+    ext.computeQueueFamilyIndex = computeQueueFamily;
+    ext.getInstanceProcAddr = vkGetInstanceProcAddr;
+    ext.shaderSource = spirv.cynnl.get();
+    if (requirements) {
+        ext.enabledFeatureChain = &requirements->features2; // linked by featureChain() at creation
+        ext.enabledExtensionNames = requirements->extensions.data();
+        ext.enabledExtensionCount = static_cast<uint32_t>(requirements->extensions.size());
+    }
+    return ext;
+}
 
 void StandaloneVkDevice::destroy() noexcept {
     if (device != VK_NULL_HANDLE) {
@@ -44,15 +90,20 @@ Result<std::unique_ptr<StandaloneVkDevice>> StandaloneVkDevice::create(int32_t p
 
     // `out` owns every handle from the moment it is created: an early return destroys them.
     auto out = std::make_unique<StandaloneVkDevice>();
+    auto spirvRes = loadToolSpirv();
+    if (!spirvRes.ok()) return spirvRes.status();
+    out->spirv = std::move(spirvRes.value());
 
-    VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "CyNFI";
-    appInfo.applicationVersion = VK_MAKE_API_VERSION(0, 0, 1, 0);
+    appInfo.applicationVersion = VK_MAKE_API_VERSION(0, 0, 2, 0);
     appInfo.pEngineName = "CyNFI";
-    appInfo.engineVersion = VK_MAKE_API_VERSION(0, 0, 1, 0);
+    appInfo.engineVersion = VK_MAKE_API_VERSION(0, 0, 2, 0);
     appInfo.apiVersion = VK_API_VERSION_1_3;
 
-    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    VkInstanceCreateInfo ici{};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.pApplicationInfo = &appInfo;
     if (vkCreateInstance(&ici, nullptr, &out->instance) != VK_SUCCESS) {
         return Status::error(StatusCode::Unsupported, "vkCreateInstance failed");
@@ -135,7 +186,8 @@ Result<std::unique_ptr<StandaloneVkDevice>> StandaloneVkDevice::create(int32_t p
     // + replicated composites, float atomics, push descriptors, subgroup size control, BDA).
     auto reqRes = queryDeviceRequirements(out->instance, out->physicalDevice, {}, vkGetInstanceProcAddr);
     if (!reqRes.ok()) return reqRes.status();
-    DeviceRequirements req = std::move(reqRes.value());
+    out->requirements = std::make_unique<DeviceRequirements>(std::move(reqRes.value()));
+    DeviceRequirements& req = *out->requirements;
     if (!req.usable()) {
         std::string missing;
         for (const auto& m : req.missingRequired) missing += (missing.empty() ? "" : ", ") + m;
@@ -144,12 +196,14 @@ Result<std::unique_ptr<StandaloneVkDevice>> StandaloneVkDevice::create(int32_t p
     void* featureChain = req.featureChain();
 
     float qPrio = 1.0f;
-    VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    VkDeviceQueueCreateInfo qci{};
+    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
     qci.queueFamilyIndex = out->computeQueueFamily;
     qci.queueCount = 1;
     qci.pQueuePriorities = &qPrio;
 
-    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    VkDeviceCreateInfo dci{};
+    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.pNext = featureChain;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
@@ -159,24 +213,15 @@ Result<std::unique_ptr<StandaloneVkDevice>> StandaloneVkDevice::create(int32_t p
         return Status::error(StatusCode::DeviceError, "vkCreateDevice failed");
     }
 
-    ExternalVkContext ext{};
-    ext.instance = out->instance;
-    ext.physicalDevice = out->physicalDevice;
-    ext.device = out->device;
-    ext.computeQueueFamilyIndex = out->computeQueueFamily;
-    ext.getInstanceProcAddr = vkGetInstanceProcAddr;
-    ext.enabledFeatureChain = featureChain;
-    ext.enabledExtensionNames = req.extensions.data();
-    ext.enabledExtensionCount = static_cast<uint32_t>(req.extensions.size());
-
-    auto ctxRes = VkContext::create(ext);
+    auto ctxRes = VkContext::create(out->externalContext());
     if (!ctxRes.ok()) {
         return ctxRes.status();
     }
     out->ctx = std::move(ctxRes.value());
     out->ctx.table().vkGetDeviceQueue(out->device, out->computeQueueFamily, 0, &out->computeQueue);
 
-    VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    VkCommandPoolCreateInfo cpci{};
+    cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpci.queueFamilyIndex = out->computeQueueFamily;
     if (out->ctx.table().vkCreateCommandPool(out->device, &cpci, nullptr, &out->commandPool) != VK_SUCCESS) {

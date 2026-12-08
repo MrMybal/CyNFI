@@ -4,15 +4,15 @@ title: Troubleshooting
 description: Resolve configuration errors, unsupported backends and visible artifacts.
 section: Reference
 order: 7
-revision: 1
+revision: 2
 parent: overview
 ---
 
 ## Configuration fails {#configure}
 
-If CMake reports a missing or incompatible CyNNL, set `CYNNL_DIR` to a 0.3.x source checkout containing `CMakeLists.txt`. For installed packages, select `CYNFI_USE_INSTALLED_CYNNL=ON` and set `CMAKE_PREFIX_PATH`. A successful configuration exposes `cynnl::core` and, for GPU builds, `cynnl::vk`.
+If CMake reports a missing or incompatible CyNNL, set `CYNNL_DIR` to a 0.4.x source checkout containing `CMakeLists.txt`. For installed packages, select `CYNFI_USE_INSTALLED_CYNNL=ON` and set `CMAKE_PREFIX_PATH`. A successful configuration exposes `cynnl::core` and, for GPU builds, `cynnl::vk`.
 
-If shader dependencies cannot be downloaded, check connectivity and CyNNL's Slang configuration. Use the CPU preset to work without Vulkan. Do not turn a failed dependency checkout into a skipped successful build.
+If slangc is not found, set `CYNNL_SLANGC_PATH` or check CyNNL's Slang configuration. With `CYNFI_EMBED_SPIRV=OFF`, a session whose `shaderSource` lacks a required program fails with `Unsupported`; load the directory given by `CYNFI_SPIRV_OUTPUT_DIR`. Use the CPU preset to work without Vulkan. Do not turn a failed dependency checkout into a skipped successful build.
 
 ## A call returns InvalidArgument {#arguments}
 

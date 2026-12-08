@@ -2,38 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "cynfi/vk/session.hpp"
-#include "cynfi/vk/device_helper.hpp"
 
 #include "cynnl/vk/compute_kernel.hpp"
+#include "cynnl/core/host_allocator.hpp"
 #include "cynnl/vk/inline_eval.hpp"
-
-#include "blend_analytical_spv.hpp"
-#include "blend_inline_coopmat_spv.hpp"
-#include "blend_inline_coopvec_spv.hpp"
-#include "blend_inline_dp4a_spv.hpp"
-#include "blend_inline_fp16_spv.hpp"
-#include "flow_fb_err_spv.hpp"
-#include "flow_fb_gate_spv.hpp"
-#include "flow_hybrid_fuse_spv.hpp"
-#include "flow_refine_level_spv.hpp"
-#include "luma_down2_spv.hpp"
-#include "luma_down4_spv.hpp"
-#include "scene_cut_stats_spv.hpp"
-#include "train_extract_features_spv.hpp"
-#include "train_output_grad_spv.hpp"
-#include "train_reconstruct_spv.hpp"
-#include "ui_composite_spv.hpp"
-#include "warp_clear_spv.hpp"
-#include "warp_gather_spv.hpp"
-#include "warp_resolve_win_spv.hpp"
-#include "warp_splat_index_spv.hpp"
-#include "warp_splat_key_spv.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
-#include <iostream>
-#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -122,12 +100,18 @@ constexpr uint32_t kMaxKernelBuffers = 15u;
 
 Result<ComputeKernel> makeKernel(const VkContext& ctx,
                                  std::span<const uint32_t> spv,
+                                 const char* program,
                                  const char* entry,
                                  uint32_t storageBuffers,
                                  uint32_t pushConstantBytes,
                                  std::span<const uint32_t> specialization = {},
                                  uint32_t requiredSubgroupSize = 0u,
                                  bool requireFullSubgroups = false) {
+    if (spv.empty()) {
+        return Status::error(StatusCode::Unsupported,
+                             std::string("CyNFI program ") + program +
+                             " has no SPIR-V (built with CYNFI_EMBED_SPIRV=OFF and missing from VkNfiSessionCreateInfo::shaderSource)");
+    }
     ComputeKernelDesc d{};
     d.spirv = spv;
     d.entryPoint = entry;
@@ -139,7 +123,7 @@ Result<ComputeKernel> makeKernel(const VkContext& ctx,
     auto res = ComputeKernel::create(ctx, d);
     if (!res.ok()) {
         Status st = res.status();
-        st.message = std::string("CyNFI kernel ") + entry + ": " + st.message;
+        st.message = std::string("CyNFI program ") + program + " (" + entry + "): " + st.message;
         return st;
     }
     return std::move(res.value());
@@ -163,7 +147,7 @@ cynnl::ExecutionBackend toCynnlInferBackend(Backend b) noexcept {
 // ===========================================================================
 // VkNfiSession::Impl
 // ===========================================================================
-struct VkNfiSession::Impl {
+struct VkNfiSession::Impl : cynnl::HostAllocated {
     // One GPU network (Interp or Extrap) + the blend kernels specialized for its hidden width.
     struct NetSlot {
         std::optional<cynnl::vk::VkNetwork> net;
@@ -204,6 +188,18 @@ struct VkNfiSession::Impl {
     uint32_t maxTrainPixels  = 0;
     uint32_t maxFramesInFlight = 0;
     uint64_t allocatedDeviceBytes = 0;
+    const IShaderBinarySource* shaderSource = nullptr;
+    bool deterministicTraining = false;
+    bool weightsFrozen = false;
+
+    // SPIR-V of one of CyNFI's programs: the host's source first, then the embedded copy.
+    std::span<const uint32_t> program(const char* name) const {
+        if (shaderSource != nullptr) {
+            const auto words = shaderSource->spirv(name);
+            if (!words.empty()) return words;
+        }
+        return embeddedNfiSpirv(name);
+    }
 
     DescriptorArena arena;
 
@@ -353,15 +349,18 @@ struct VkNfiSession::Impl {
         // FP16: specialized only up to width 32 (CyNNL measured specialized FP16 kernels ~2x slower
         // from width 48 on; its own batch kernels follow the same rule).
         const std::array<uint32_t, 1> specFp16{hw <= 32u ? hw : 0u};
-        auto fp16 = makeKernel(ctx, shaders::getBlendInlineFp16Spv(), "mainBlendInlineFp16", 13,
+        auto fp16 = makeKernel(ctx, program("blend_inline_fp16"), "blend_inline_fp16", "mainBlendInlineFp16", 13,
                                sizeof(BlendPC), specFp16);
         if (!fp16.ok()) return fp16.status(); // required: every Vulkan 1.3 device has this path
         s.blendFp16 = std::move(fp16.value());
 
-        s.dp4aEligible = s.compat.dp4a.supported;
-        s.coopVecEligible = s.compat.coopVec.supported;
+        // A program the host did not provide (CYNFI_EMBED_SPIRV=OFF) disables its path.
+        s.dp4aEligible = s.compat.dp4a.supported && !program("blend_inline_dp4a").empty();
+        s.coopVecEligible = s.compat.coopVec.supported && !program("blend_inline_coopvec").empty();
         // CyNFI's own subgroup CoopMat kernel: 16x16x16 FP16 accumulator, groupshared sized for width <= 64.
-        if (!caps.canUseCoopMat16x16x16) {
+        if (program("blend_inline_coopmat").empty()) {
+            s.coopMatReason = "the CoopMat blend program is not available (CYNFI_EMBED_SPIRV=OFF)";
+        } else if (!caps.canUseCoopMat16x16x16) {
             s.coopMatReason = "no 16x16x16 cooperative matrix with subgroup size 32";
         } else if (!caps.coopMatSupportsFp16Accum) {
             s.coopMatReason = "the device has no FP16-accumulator 16x16x16 cooperative matrix";
@@ -380,20 +379,20 @@ struct VkNfiSession::Impl {
         const uint32_t hw = s.net->config().mlp.hiddenWidth;
         if (b == Backend::GpuDp4a && s.dp4aEligible && !s.blendDp4a.valid()) {
             const std::array<uint32_t, 1> specDp4a{hw};
-            auto k = makeKernel(ctx, shaders::getBlendInlineDp4aSpv(), "mainBlendInlineDp4a", 15,
+            auto k = makeKernel(ctx, program("blend_inline_dp4a"), "blend_inline_dp4a", "mainBlendInlineDp4a", 15,
                                 sizeof(BlendPC), specDp4a);
             if (k.ok()) s.blendDp4a = std::move(k.value());
             else s.dp4aEligible = false;
         } else if (b == Backend::GpuCoopVec && s.coopVecEligible && !s.blendCoopVec.valid()) {
             // Always specialized: CyNNL's CoopVec evaluator has 16 width variants.
             const std::array<uint32_t, 2> specCoopVec{hw, kNfiOutputDim};
-            auto k = makeKernel(ctx, shaders::getBlendInlineCoopvecSpv(), "mainBlendInlineCoopVec", 14,
+            auto k = makeKernel(ctx, program("blend_inline_coopvec"), "blend_inline_coopvec", "mainBlendInlineCoopVec", 14,
                                 sizeof(BlendPC), specCoopVec);
             if (k.ok()) s.blendCoopVec = std::move(k.value());
             else s.coopVecEligible = false;
         } else if (b == Backend::GpuCoopMat && s.coopMatEligible && !s.blendCoopMat.valid()) {
             const auto& caps = ctx.capabilities();
-            auto k = makeKernel(ctx, shaders::getBlendInlineCoopmatSpv(), "mainBlendInlineCoopMat", 9,
+            auto k = makeKernel(ctx, program("blend_inline_coopmat"), "blend_inline_coopmat", "mainBlendInlineCoopMat", 9,
                                 sizeof(BlendCoopMatPC), {}, 32u, caps.supportsComputeFullSubgroups);
             if (k.ok()) {
                 s.blendCoopMat = std::move(k.value());
@@ -414,7 +413,7 @@ struct VkNfiSession::Impl {
         return resolveFor(s, requestedBackend);
     }
 
-    Status ensureNetworkCreated(bool isExtrap, const cynnl::NetworkConfig& netCfg, VkQueue queue) {
+    Status ensureNetworkCreated(bool isExtrap, const cynnl::NetworkConfig& netCfg) {
         NetSlot& s = slot(isExtrap);
         if (s.net.has_value() && cynnl::checkCompatible(s.net->config(), netCfg).ok()) {
             return Status::success();
@@ -433,6 +432,7 @@ struct VkNfiSession::Impl {
         ni.inferBackend = toCynnlInferBackend(requestedBackend);
         ni.trainBackend = cynnl::ExecutionBackend::Auto;
         ni.maxFramesInFlight = maxFramesInFlight;
+        ni.deterministicReductions = enableTraining && deterministicTraining;
 
         auto res = cynnl::vk::VkNetwork::create(ctx, ni);
         if (!res.ok()) return res.status();
@@ -453,11 +453,10 @@ struct VkNfiSession::Impl {
         scope.exitDstAccess = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
                               VK_ACCESS_2_TRANSFER_READ_BIT;
         net.setSyncScope(scope);
+        net.setWeightsFrozen(weightsFrozen);
 
-        // Replacing a network (topology change): frames still in flight may read the old one.
-        if (s.net.has_value() && queue != VK_NULL_HANDLE) {
-            (void)ctx.table().vkQueueWaitIdle(queue);
-        }
+        // Replacing a network (topology change): the host has waited for the frames that used the
+        // old one (prepareNetwork contract); nothing is waited on here.
         s.resetKernels();
         s.net = std::move(net);
         s.hasWeights = false;
@@ -478,12 +477,23 @@ struct VkNfiSession::Impl {
         return buildBlendKernels(s);
     }
 
-    Status uploadNetwork(bool isExtrap, VkQueue queue, VkCommandPool cmdPool, const cynnl::CpuNetwork& cpuNet) {
-        // Reject foreign networks before touching the slot (a failed upload keeps the previous network).
+    Result<uint64_t> prepareNetwork(bool isExtrap, const cynnl::NetworkConfig& netCfg) {
+        // Reject foreign networks before touching the slot (a failed call keeps the previous network).
+        if (auto st = validateNfiNetworkConfig(netCfg); !st.ok()) return st;
+        if (auto st = ensureNetworkCreated(isExtrap, netCfg); !st.ok()) return st;
+        return slot(isExtrap).net->uploadStagingBytes();
+    }
+
+    Status recordUploadNetwork(VkCommandBuffer cmd, bool isExtrap, const cynnl::CpuNetwork& cpuNet,
+                               const StagingRange& staging) {
+        if (cmd == VK_NULL_HANDLE) return Status::error(StatusCode::InvalidArgument, "recordUploadNetwork: null command buffer");
         if (auto st = validateNfiNetworkConfig(cpuNet.config()); !st.ok()) return st;
-        if (auto st = ensureNetworkCreated(isExtrap, cpuNet.config(), queue); !st.ok()) return st;
         NetSlot& s = slot(isExtrap);
-        if (auto st = s.net->uploadFromCpu(queue, cmdPool, cpuNet); !st.ok()) return st;
+        if (!s.net.has_value() || !cynnl::checkCompatible(s.net->config(), cpuNet.config()).ok()) {
+            return Status::error(StatusCode::InvalidArgument,
+                                 "recordUploadNetwork: call prepareNetwork with this network's config first");
+        }
+        if (auto st = s.net->recordUploadFromCpu(cmd, cpuNet, staging); !st.ok()) return st;
         s.hasWeights = true;
         s.trainedOnGpu = false;
         (void)prepareBackend(s); // create the selected blend pipeline now, not while recording a frame
@@ -531,8 +541,10 @@ Result<VkNfiSession> VkNfiSession::create(const VkContext& ctx, const VkNfiSessi
         return Status::error(StatusCode::Unsupported, "VkNfiSession needs subgroup arithmetic in compute shaders");
     }
 
-    auto impl = std::make_unique<Impl>();
+    std::unique_ptr<Impl> impl(new Impl()); // Impl's operator new: CyNNL's host allocator
     impl->ctx = ctx;
+    impl->shaderSource = info.shaderSource;
+    impl->deterministicTraining = info.deterministicTraining;
     impl->width = info.width;
     impl->height = info.height;
     impl->w4 = std::max(1u, (info.width + 3u) / 4u);
@@ -557,34 +569,34 @@ Result<VkNfiSession> VkNfiSession::create(const VkContext& ctx, const VkNfiSessi
     if (!arenaRes.ok()) return arenaRes.status();
     impl->arena = std::move(arenaRes.value());
 
-    auto mk = [&](ComputeKernel& dst, std::span<const uint32_t> spv, const char* entry,
+    auto mk = [&](ComputeKernel& dst, const char* programName, const char* entry,
                   uint32_t nBuf, uint32_t pcBytes) -> Status {
-        auto k = makeKernel(ctx, spv, entry, nBuf, pcBytes);
+        auto k = makeKernel(ctx, impl->program(programName), programName, entry, nBuf, pcBytes);
         if (!k.ok()) return k.status();
         dst = std::move(k.value());
         return Status::success();
     };
     auto chk = [](const Status& st) { return !st.ok(); };
 
-    if (auto st = mk(impl->kLumaDown4, shaders::getLumaDown4Spv(), "mainLumaDown4", 2, sizeof(Down4PC)); chk(st)) return st;
-    if (auto st = mk(impl->kLumaDown2, shaders::getLumaDown2Spv(), "mainLumaDown2", 2, sizeof(Down2PC)); chk(st)) return st;
-    if (auto st = mk(impl->kSceneCut, shaders::getSceneCutStatsSpv(), "mainSceneCutStats", 5, sizeof(SceneCutPC)); chk(st)) return st;
-    if (auto st = mk(impl->kFlowRefine, shaders::getFlowRefineLevelSpv(), "mainRefineFlowLevel", 5, sizeof(RefineLevelPC)); chk(st)) return st;
-    if (auto st = mk(impl->kFlowFuse, shaders::getFlowHybridFuseSpv(), "mainHybridFlowFuse", 8, sizeof(HybridFusePC)); chk(st)) return st;
-    if (auto st = mk(impl->kFlowFbGate, shaders::getFlowFbGateSpv(), "mainFlowFbGate", 8, sizeof(FbGatePC)); chk(st)) return st;
-    if (auto st = mk(impl->kFlowFbErr, shaders::getFlowFbErrSpv(), "mainFlowFbErr", 5, sizeof(FbErrPC)); chk(st)) return st;
-    if (auto st = mk(impl->kWarpClear, shaders::getWarpClearSpv(), "mainWarpClear", 4, sizeof(ClearPC)); chk(st)) return st;
-    if (auto st = mk(impl->kWarpSplat, shaders::getWarpSplatKeySpv(), "mainWarpSplatKey", 10, sizeof(WarpSplatPC)); chk(st)) return st;
-    if (auto st = mk(impl->kWarpSplatIndex, shaders::getWarpSplatIndexSpv(), "mainWarpSplatIndex", 10, sizeof(WarpSplatPC)); chk(st)) return st;
-    if (auto st = mk(impl->kWarpResolve, shaders::getWarpResolveWinSpv(), "mainWarpResolveWin", 10, sizeof(WarpSplatPC)); chk(st)) return st;
-    if (auto st = mk(impl->kWarpGather, shaders::getWarpGatherSpv(), "mainWarpGather", 11, sizeof(GatherPC)); chk(st)) return st;
-    if (auto st = mk(impl->kBlendAnalytical, shaders::getBlendAnalyticalSpv(), "mainBlendAnalytical", 7, sizeof(BlendPC)); chk(st)) return st;
-    if (auto st = mk(impl->kUiComposite, shaders::getUiCompositeSpv(), "mainCompositeUi", 2, sizeof(UiCompositePC)); chk(st)) return st;
+    if (auto st = mk(impl->kLumaDown4, "luma_down4", "mainLumaDown4", 2, sizeof(Down4PC)); chk(st)) return st;
+    if (auto st = mk(impl->kLumaDown2, "luma_down2", "mainLumaDown2", 2, sizeof(Down2PC)); chk(st)) return st;
+    if (auto st = mk(impl->kSceneCut, "scene_cut_stats", "mainSceneCutStats", 5, sizeof(SceneCutPC)); chk(st)) return st;
+    if (auto st = mk(impl->kFlowRefine, "flow_refine_level", "mainRefineFlowLevel", 5, sizeof(RefineLevelPC)); chk(st)) return st;
+    if (auto st = mk(impl->kFlowFuse, "flow_hybrid_fuse", "mainHybridFlowFuse", 8, sizeof(HybridFusePC)); chk(st)) return st;
+    if (auto st = mk(impl->kFlowFbGate, "flow_fb_gate", "mainFlowFbGate", 8, sizeof(FbGatePC)); chk(st)) return st;
+    if (auto st = mk(impl->kFlowFbErr, "flow_fb_err", "mainFlowFbErr", 5, sizeof(FbErrPC)); chk(st)) return st;
+    if (auto st = mk(impl->kWarpClear, "warp_clear", "mainWarpClear", 4, sizeof(ClearPC)); chk(st)) return st;
+    if (auto st = mk(impl->kWarpSplat, "warp_splat_key", "mainWarpSplatKey", 10, sizeof(WarpSplatPC)); chk(st)) return st;
+    if (auto st = mk(impl->kWarpSplatIndex, "warp_splat_index", "mainWarpSplatIndex", 10, sizeof(WarpSplatPC)); chk(st)) return st;
+    if (auto st = mk(impl->kWarpResolve, "warp_resolve_win", "mainWarpResolveWin", 10, sizeof(WarpSplatPC)); chk(st)) return st;
+    if (auto st = mk(impl->kWarpGather, "warp_gather", "mainWarpGather", 11, sizeof(GatherPC)); chk(st)) return st;
+    if (auto st = mk(impl->kBlendAnalytical, "blend_analytical", "mainBlendAnalytical", 7, sizeof(BlendPC)); chk(st)) return st;
+    if (auto st = mk(impl->kUiComposite, "ui_composite", "mainCompositeUi", 2, sizeof(UiCompositePC)); chk(st)) return st;
 
     if (impl->enableTraining) {
-        if (auto st = mk(impl->kTrainExtract, shaders::getTrainExtractFeaturesSpv(), "mainExtractTrainFeatures", 10, sizeof(TrainNfiPC)); chk(st)) return st;
-        if (auto st = mk(impl->kTrainRecon, shaders::getTrainReconstructSpv(), "mainReconstructFromLogits", 10, sizeof(TrainNfiPC)); chk(st)) return st;
-        if (auto st = mk(impl->kTrainGrad, shaders::getTrainOutputGradSpv(), "mainComputeNfiOutputGrad", 10, sizeof(TrainNfiPC)); chk(st)) return st;
+        if (auto st = mk(impl->kTrainExtract, "train_extract_features", "mainExtractTrainFeatures", 10, sizeof(TrainNfiPC)); chk(st)) return st;
+        if (auto st = mk(impl->kTrainRecon, "train_reconstruct", "mainReconstructFromLogits", 10, sizeof(TrainNfiPC)); chk(st)) return st;
+        if (auto st = mk(impl->kTrainGrad, "train_output_grad", "mainComputeNfiOutputGrad", 10, sizeof(TrainNfiPC)); chk(st)) return st;
     }
 
     // Allocate device-local working buffers
@@ -656,17 +668,56 @@ Result<VkNfiSession> VkNfiSession::create(const VkContext& ctx, const VkNfiSessi
     return sess;
 }
 
-Status VkNfiSession::uploadInterpNetwork(VkQueue queue, VkCommandPool cmdPool, const cynnl::CpuNetwork& cpuNet) {
-    return impl_->uploadNetwork(false, queue, cmdPool, cpuNet);
+namespace {
+constexpr bool isExtrapSlot(NfiNetworkSlot slot) noexcept { return slot == NfiNetworkSlot::Extrap; }
+constexpr VkDeviceSize kStagingSplitAlign = 256u; // second network of a package (any copy offset works)
+} // namespace
+
+Result<uint64_t> VkNfiSession::prepareNetwork(NfiNetworkSlot slot, const cynnl::NetworkConfig& config) {
+    return impl_->prepareNetwork(isExtrapSlot(slot), config);
 }
 
-Status VkNfiSession::uploadExtrapNetwork(VkQueue queue, VkCommandPool cmdPool, const cynnl::CpuNetwork& cpuNet) {
-    return impl_->uploadNetwork(true, queue, cmdPool, cpuNet);
+uint64_t VkNfiSession::uploadStagingBytes(NfiNetworkSlot slot) const noexcept {
+    const auto& s = impl_->slot(isExtrapSlot(slot));
+    return s.net.has_value() ? s.net->uploadStagingBytes() : 0u;
 }
 
-Status VkNfiSession::uploadModelPackage(VkQueue queue, VkCommandPool cmdPool, const NfiModelPackage& pkg) {
-    // Validate everything first, and switch the pipeline config only once the uploads succeeded:
-    // a rejected package leaves the session as it was.
+uint64_t VkNfiSession::downloadStagingBytes(NfiNetworkSlot slot) const noexcept {
+    const auto& s = impl_->slot(isExtrapSlot(slot));
+    return s.net.has_value() ? s.net->downloadStagingBytes() : 0u;
+}
+
+Status VkNfiSession::recordUploadNetwork(VkCommandBuffer cmd, NfiNetworkSlot slot,
+                                         const cynnl::CpuNetwork& cpuNet, const StagingRange& staging) {
+    return impl_->recordUploadNetwork(cmd, isExtrapSlot(slot), cpuNet, staging);
+}
+
+Status VkNfiSession::recordDownloadNetwork(VkCommandBuffer cmd, NfiNetworkSlot slot, BufferSlice staging) const {
+    const auto& s = impl_->slot(isExtrapSlot(slot));
+    if (!s.net.has_value()) return Status::error(StatusCode::InvalidArgument, "recordDownloadNetwork: no GPU network in this slot");
+    return s.net->recordDownloadToCpu(cmd, staging);
+}
+
+Status VkNfiSession::applyDownloadNetwork(NfiNetworkSlot slot, const void* stagingData, uint64_t bytes,
+                                          cynnl::CpuNetwork& cpuNet) const {
+    const auto& s = impl_->slot(isExtrapSlot(slot));
+    if (!s.net.has_value()) return Status::error(StatusCode::InvalidArgument, "applyDownloadNetwork: no GPU network in this slot");
+    return s.net->applyDownloadToCpu(stagingData, bytes, cpuNet);
+}
+
+Status VkNfiSession::recordReinitializeNetwork(VkCommandBuffer cmd, NfiNetworkSlot slot,
+                                               const StagingRange& staging, uint64_t seed) {
+    auto& s = impl_->slot(isExtrapSlot(slot));
+    if (!s.net.has_value()) return Status::error(StatusCode::InvalidArgument, "recordReinitializeNetwork: no GPU network in this slot");
+    if (auto st = s.net->recordReinitialize(cmd, staging, seed); !st.ok()) return st;
+    s.hasWeights = true;
+    s.trainedOnGpu = false;
+    (void)impl_->prepareBackend(s);
+    return Status::success();
+}
+
+Result<uint64_t> VkNfiSession::prepareModelPackage(const NfiModelPackage& pkg) {
+    // Validate everything first: a rejected package leaves the session as it was.
     if (auto st = validatePipelineConfig(pkg.config); !st.ok()) return st;
     if (pkg.interpNetwork.has_value()) {
         if (auto st = validateNfiNetworkConfig(pkg.interpNetwork->config()); !st.ok()) return st;
@@ -674,25 +725,74 @@ Status VkNfiSession::uploadModelPackage(VkQueue queue, VkCommandPool cmdPool, co
     if (pkg.extrapNetwork.has_value()) {
         if (auto st = validateNfiNetworkConfig(pkg.extrapNetwork->config()); !st.ok()) return st;
     }
+    uint64_t bytes = 0;
     if (pkg.interpNetwork.has_value()) {
-        if (auto st = uploadInterpNetwork(queue, cmdPool, *pkg.interpNetwork); !st.ok()) return st;
+        auto r = impl_->prepareNetwork(false, pkg.interpNetwork->config());
+        if (!r.ok()) return r.status();
+        bytes = r.value();
     }
     if (pkg.extrapNetwork.has_value()) {
-        if (auto st = uploadExtrapNetwork(queue, cmdPool, *pkg.extrapNetwork); !st.ok()) return st;
+        auto r = impl_->prepareNetwork(true, pkg.extrapNetwork->config());
+        if (!r.ok()) return r.status();
+        if (bytes != 0u) bytes = (bytes + kStagingSplitAlign - 1u) / kStagingSplitAlign * kStagingSplitAlign;
+        bytes += r.value();
     }
-    impl_->cfg = pkg.config;
+    return bytes;
+}
+
+Status VkNfiSession::recordUploadModelPackage(VkCommandBuffer cmd, const NfiModelPackage& pkg,
+                                              const StagingRange& staging) {
+    if (auto st = validatePipelineConfig(pkg.config); !st.ok()) return st;
+    uint64_t need = 0;
+    uint64_t extrapOffset = 0;
+    auto& I = *impl_;
+    for (int i = 0; i < 2; ++i) {
+        const bool ex = (i == 1);
+        const auto& net = ex ? pkg.extrapNetwork : pkg.interpNetwork;
+        if (!net.has_value()) continue;
+        if (auto st = validateNfiNetworkConfig(net->config()); !st.ok()) return st;
+        const auto& s = I.slot(ex);
+        if (!s.net.has_value() || !cynnl::checkCompatible(s.net->config(), net->config()).ok()) {
+            return Status::error(StatusCode::InvalidArgument, "recordUploadModelPackage: call prepareModelPackage first");
+        }
+        if (ex && need != 0u) need = (need + kStagingSplitAlign - 1u) / kStagingSplitAlign * kStagingSplitAlign;
+        if (ex) extrapOffset = need;
+        need += s.net->uploadStagingBytes();
+    }
+    if (!staging.buffer.valid() || staging.mapped == nullptr || staging.buffer.size < need) {
+        return Status::error(StatusCode::InvalidArgument,
+                             "recordUploadModelPackage: staging must be mapped and hold prepareModelPackage() bytes");
+    }
+    if (pkg.interpNetwork.has_value()) {
+        StagingRange r{BufferSlice{staging.buffer.buffer, staging.buffer.offset, I.interp.net->uploadStagingBytes()},
+                       staging.mapped};
+        if (auto st = I.recordUploadNetwork(cmd, false, *pkg.interpNetwork, r); !st.ok()) return st;
+    }
+    if (pkg.extrapNetwork.has_value()) {
+        StagingRange r{BufferSlice{staging.buffer.buffer, staging.buffer.offset + extrapOffset,
+                                   I.extrap.net->uploadStagingBytes()},
+                       static_cast<std::byte*>(staging.mapped) + extrapOffset};
+        if (auto st = I.recordUploadNetwork(cmd, true, *pkg.extrapNetwork, r); !st.ok()) return st;
+    }
+    I.cfg = pkg.config;
     return Status::success();
 }
 
-Status VkNfiSession::downloadInterpNetwork(VkQueue queue, VkCommandPool cmdPool, cynnl::CpuNetwork& cpuNet) const {
-    if (!impl_->interp.net.has_value()) return Status::error(StatusCode::InvalidArgument, "No GPU Interp network");
-    return impl_->interp.net->downloadToCpu(queue, cmdPool, cpuNet);
+Status VkNfiSession::setPipelineConfig(const NfiPipelineConfig& config) {
+    if (auto st = validatePipelineConfig(config); !st.ok()) return st;
+    impl_->cfg = config;
+    return Status::success();
 }
 
-Status VkNfiSession::downloadExtrapNetwork(VkQueue queue, VkCommandPool cmdPool, cynnl::CpuNetwork& cpuNet) const {
-    if (!impl_->extrap.net.has_value()) return Status::error(StatusCode::InvalidArgument, "No GPU Extrap network");
-    return impl_->extrap.net->downloadToCpu(queue, cmdPool, cpuNet);
+const NfiPipelineConfig& VkNfiSession::pipelineConfig() const noexcept { return impl_->cfg; }
+
+void VkNfiSession::setWeightsFrozen(bool frozen) noexcept {
+    impl_->weightsFrozen = frozen;
+    if (impl_->interp.net.has_value()) impl_->interp.net->setWeightsFrozen(frozen);
+    if (impl_->extrap.net.has_value()) impl_->extrap.net->setWeightsFrozen(frozen);
 }
+
+bool VkNfiSession::weightsFrozen() const noexcept { return impl_->weightsFrozen; }
 
 Status VkNfiSession::setBackend(Backend backend) {
     switch (backend) {
@@ -1055,6 +1155,7 @@ Status VkNfiSession::recordTrainStepFromWarp(VkCommandBuffer cmd,
     if (!I.enableTraining) {
         return Status::error(StatusCode::InvalidArgument, "recordTrainStepFromWarp: session created without enableTraining");
     }
+    if (I.weightsFrozen) return Status::success(); // setWeightsFrozen: nothing changes
     for (const auto& [slice, bytes, name] : {std::tuple{warp0Buf, VkDeviceSize{sizeof(Float4)}, "warp0"},
                                              std::tuple{warp1Buf, VkDeviceSize{sizeof(Float4)}, "warp1"},
                                              std::tuple{auxBuf, VkDeviceSize{sizeof(WarpAuxPixel)}, "aux"},
@@ -1141,25 +1242,26 @@ Status VkNfiSession::recordTrainLossReadback(VkCommandBuffer cmd, BufferSlice ds
 // ===========================================================================
 // Readback & Inspection
 // ===========================================================================
-Result<SceneCutStats> VkNfiSession::readLastSceneCutStats(VkQueue queue, VkCommandPool cmdPool) const {
-    const auto& ctx = impl_->ctx;
-    auto stagingRes = GpuBuffer::create(ctx, sizeof(SceneCutGpuStruct),
-                                        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (!stagingRes.ok()) return stagingRes.status();
-    auto& staging = stagingRes.value();
+Status VkNfiSession::recordSceneCutStatsReadback(VkCommandBuffer cmd, BufferSlice dst) const {
+    static_assert(kSceneCutStatsBytes == sizeof(SceneCutGpuStruct));
+    const auto& I = *impl_;
+    if (cmd == VK_NULL_HANDLE || !dst.valid() || dst.size < kSceneCutStatsBytes || (dst.offset % 4u) != 0u) {
+        return Status::error(StatusCode::InvalidArgument,
+                             "recordSceneCutStatsReadback: dst must hold kSceneCutStatsBytes at a 4-byte offset");
+    }
+    I.ctx.barrierComputeToTransfer(cmd);
+    const VkBufferCopy cp{0, dst.offset, sizeof(SceneCutGpuStruct)};
+    I.ctx.table().vkCmdCopyBuffer(cmd, I.sceneCutBuf.handle(), dst.buffer, 1, &cp);
+    I.ctx.barrierToHost(cmd);
+    return Status::success();
+}
 
-    auto st = submitOneShot(ctx, queue, cmdPool, [&](VkCommandBuffer cmd) {
-        ctx.barrierComputeToTransfer(cmd);
-        VkBufferCopy cp{0, 0, sizeof(SceneCutGpuStruct)};
-        ctx.table().vkCmdCopyBuffer(cmd, impl_->sceneCutBuf.handle(), staging.handle(), 1, &cp);
-        ctx.barrierToHost(cmd);
-    });
-    if (!st.ok()) return st;
-
+Result<SceneCutStats> VkNfiSession::decodeSceneCutStats(const void* data, uint64_t bytes) {
+    if (data == nullptr || bytes < kSceneCutStatsBytes) {
+        return Status::error(StatusCode::InvalidArgument, "decodeSceneCutStats: need kSceneCutStatsBytes bytes");
+    }
     SceneCutGpuStruct raw{};
-    if (auto dl = staging.downloadHost(&raw, sizeof(raw)); !dl.ok()) return dl;
-
+    std::memcpy(&raw, data, sizeof(raw));
     SceneCutStats out{};
     out.meanLuma0 = raw.meanLuma0;
     out.meanLuma1 = raw.meanLuma1;
@@ -1170,27 +1272,6 @@ Result<SceneCutStats> VkNfiSession::readLastSceneCutStats(VkQueue queue, VkComma
     out.maxFlowMagPx = raw.maxFlowMagPx;
     out.isSceneCut = (raw.isSceneCut != 0u);
     return out;
-}
-
-Result<float> VkNfiSession::readLastTrainLoss(VkQueue queue, VkCommandPool cmdPool) const {
-    if (!impl_->enableTraining) return 0.0f;
-    const auto& ctx = impl_->ctx;
-    auto stagingRes = GpuBuffer::create(ctx, 16,
-                                        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (!stagingRes.ok()) return stagingRes.status();
-    auto& staging = stagingRes.value();
-
-    Status recSt = Status::success();
-    auto st = submitOneShot(ctx, queue, cmdPool, [&](VkCommandBuffer cmd) {
-        recSt = recordTrainLossReadback(cmd, staging.slice(0, sizeof(float)));
-    });
-    if (!st.ok()) return st;
-    if (!recSt.ok()) return recSt;
-
-    float loss = 0.0f;
-    if (auto dl = staging.downloadHost(&loss, sizeof(loss)); !dl.ok()) return dl;
-    return loss;
 }
 
 BufferSlice VkNfiSession::lastFlow0To1Buffer() const noexcept { return impl_->flow01.slice(); }
@@ -1210,6 +1291,15 @@ Backend VkNfiSession::activeBackend() const noexcept {
     if (I.extrap.net.has_value() && I.extrap.hasWeights) return I.resolveFor(I.extrap, I.requestedBackend);
     return Backend::Analytical; // no network yet: every frame uses the analytical blend
 }
+Backend VkNfiSession::activeBackend(NfiNetworkSlot slot) const noexcept {
+    const auto& I = *impl_;
+    const auto& s = I.slot(isExtrapSlot(slot));
+    return I.resolveFor(s, I.requestedBackend);
+}
+const cynnl::vk::VkNetwork* VkNfiSession::network(NfiNetworkSlot slot) const noexcept {
+    const auto& s = impl_->slot(isExtrapSlot(slot));
+    return s.net.has_value() ? &*s.net : nullptr;
+}
 bool     VkNfiSession::hasInterpNetwork() const noexcept { return impl_->interp.hasWeights; }
 bool     VkNfiSession::hasExtrapNetwork() const noexcept { return impl_->extrap.hasWeights; }
 uint64_t VkNfiSession::allocatedDeviceMemoryBytes() const noexcept {
@@ -1217,150 +1307,6 @@ uint64_t VkNfiSession::allocatedDeviceMemoryBytes() const noexcept {
     if (impl_->interp.net.has_value()) total += impl_->interp.net->allocatedDeviceMemoryBytes();
     if (impl_->extrap.net.has_value()) total += impl_->extrap.net->allocatedDeviceMemoryBytes();
     return total;
-}
-
-// ===========================================================================
-// Standalone End-to-End GPU Trainer (invoked by cynfi::trainNfiModel)
-// ===========================================================================
-Result<NfiTrainReport> trainNfiModelGpu(const NfiTrainConfig& cfg,
-                                        const std::vector<NfiTrainSample>& dataset,
-                                        cynnl::CpuNetwork& ioNet) {
-    if (dataset.empty()) {
-        return Status::error(StatusCode::InvalidArgument, "trainNfiModelGpu: empty dataset");
-    }
-    if (cfg.trainWidth == 0u || cfg.trainHeight == 0u ||
-        static_cast<uint64_t>(cfg.trainWidth) * cfg.trainHeight > UINT32_MAX / kNfiFeatureDim) {
-        return Status::error(StatusCode::InvalidArgument, "trainNfiModelGpu: invalid trainWidth/trainHeight");
-    }
-    {
-        const size_t n = static_cast<size_t>(cfg.trainWidth) * cfg.trainHeight;
-        for (const auto& smp : dataset) {
-            // Every sample is uploaded as whole trainWidth x trainHeight frames: shorter arrays
-            // would be read out of bounds.
-            if (smp.warp.width != cfg.trainWidth || smp.warp.height != cfg.trainHeight ||
-                smp.warp.warp0.size() < n || smp.warp.warp1.size() < n || smp.warp.aux.size() < n ||
-                smp.gtColor.size() < n || !std::isfinite(smp.fraction)) {
-                return Status::error(StatusCode::InvalidArgument,
-                                     "trainNfiModelGpu: every sample must be trainWidth x trainHeight with a finite fraction");
-            }
-        }
-    }
-    auto devRes = StandaloneVkDevice::create(cfg.gpuDeviceIndex);
-    if (!devRes.ok()) {
-        return devRes.status();
-    }
-    auto dev = std::move(devRes.value());
-
-    VkNfiSessionCreateInfo si{};
-    si.width = cfg.trainWidth;
-    si.height = cfg.trainHeight;
-    si.config = cfg.pipeline;
-    si.backend = Backend::Analytical; // training never synthesizes frames: no blend pipeline to create
-    si.enableTraining = true;
-
-    auto sessRes = VkNfiSession::create(dev->ctx, si);
-    if (!sessRes.ok()) return sessRes.status();
-    auto sess = std::move(sessRes.value());
-
-    const bool isExtrap = (cfg.mode == GenerationMode::Extrapolation);
-    if (isExtrap) {
-        if (auto st = sess.uploadExtrapNetwork(dev->computeQueue, dev->commandPool, ioNet); !st.ok()) return st;
-    } else {
-        if (auto st = sess.uploadInterpNetwork(dev->computeQueue, dev->commandPool, ioNet); !st.ok()) return st;
-    }
-
-    // Upload dataset samples (warp0, warp1, aux, gt) to GPU buffers once
-    struct GpuSample {
-        GpuBuffer w0, w1, aux, gt;
-        float frac = 0.5f;
-        GenerationMode mode = GenerationMode::Interpolation;
-    };
-    const uint32_t N = cfg.trainWidth * cfg.trainHeight;
-    constexpr VkBufferUsageFlags kStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    constexpr VkMemoryPropertyFlags kDev = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    constexpr VkMemoryPropertyFlags kHost = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-
-    auto uploadArr = [&](const void* src, VkDeviceSize bytes, GpuBuffer& dst) -> Status {
-        auto dRes = GpuBuffer::create(dev->ctx, bytes, kStorage, kDev);
-        if (!dRes.ok()) return dRes.status();
-        auto sRes = GpuBuffer::create(dev->ctx, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, kHost);
-        if (!sRes.ok()) return sRes.status();
-        if (auto st = sRes.value().uploadHost(src, bytes); !st.ok()) return st;
-        if (auto st = submitOneShot(dev->ctx, dev->computeQueue, dev->commandPool, [&](VkCommandBuffer cmd) {
-                dev->ctx.barrierHostToCompute(cmd);
-                VkBufferCopy cp{0, 0, bytes};
-                dev->ctx.table().vkCmdCopyBuffer(cmd, sRes.value().handle(), dRes.value().handle(), 1, &cp);
-                dev->ctx.barrierTransferToCompute(cmd); // visible to the training kernels of later submits
-            }); !st.ok()) return st;
-        dst = std::move(dRes.value());
-        return Status::success();
-    };
-
-    std::vector<GpuSample> gpuSamples(dataset.size());
-    for (size_t i = 0; i < dataset.size(); ++i) {
-        if (auto st = uploadArr(dataset[i].warp.warp0.data(), N * sizeof(Float4), gpuSamples[i].w0); !st.ok()) return st;
-        if (auto st = uploadArr(dataset[i].warp.warp1.data(), N * sizeof(Float4), gpuSamples[i].w1); !st.ok()) return st;
-        if (auto st = uploadArr(dataset[i].warp.aux.data(), N * sizeof(WarpAuxPixel), gpuSamples[i].aux); !st.ok()) return st;
-        if (auto st = uploadArr(dataset[i].gtColor.data(), N * sizeof(Float4), gpuSamples[i].gt); !st.ok()) return st;
-        gpuSamples[i].frac = dataset[i].fraction;
-        gpuSamples[i].mode = dataset[i].mode;
-    }
-
-    // One loss slot per sample: the losses of a whole epoch are read back once (non-blocking steps).
-    auto lossRbRes = GpuBuffer::create(dev->ctx, std::max<VkDeviceSize>(16, gpuSamples.size() * sizeof(float)),
-                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT, kHost);
-    if (!lossRbRes.ok()) return lossRbRes.status();
-    auto& lossRb = lossRbRes.value();
-    std::vector<float> stepLosses(gpuSamples.size());
-
-    NfiTrainReport rep{};
-    rep.usedBackend = TrainBackend::Gpu;
-    rep.deviceName  = dev->ctx.capabilities().deviceName;
-
-    std::vector<size_t> order(gpuSamples.size());
-    std::iota(order.begin(), order.end(), 0u);
-    cynnl::Rng rng(cfg.seed);
-
-    for (uint32_t ep = 0; ep < cfg.epochs; ++ep) {
-        for (size_t i = order.size(); i > 1; --i) {
-            const size_t j = rng.nextU32() % static_cast<uint32_t>(i);
-            std::swap(order[i - 1], order[j]);
-        }
-
-        // Record the whole epoch into one command buffer: CyNNL's step state lives on the GPU.
-        Status recSt = Status::success();
-        auto st = submitOneShot(dev->ctx, dev->computeQueue, dev->commandPool, [&](VkCommandBuffer cmd) {
-            for (size_t k = 0; k < order.size() && recSt.ok(); ++k) {
-                const auto& gs = gpuSamples[order[k]];
-                recSt = sess.recordTrainStepFromWarp(cmd, gs.w0.slice(), gs.w1.slice(), gs.aux.slice(),
-                                                     gs.gt.slice(), gs.frac, gs.mode, cfg.loss);
-                if (recSt.ok()) {
-                    recSt = sess.recordTrainLossReadback(cmd, lossRb.slice(k * sizeof(float), sizeof(float)));
-                }
-            }
-        });
-        if (!st.ok()) return st;
-        if (!recSt.ok()) return recSt;
-        if (auto dl = lossRb.downloadHost(stepLosses.data(), stepLosses.size() * sizeof(float)); !dl.ok()) return dl;
-
-        double epLoss = 0.0;
-        for (float l : stepLosses) epLoss += static_cast<double>(l);
-        epLoss /= static_cast<double>(stepLosses.size());
-        if (ep == 0u) rep.initialLoss = epLoss;
-        rep.finalLoss = epLoss;
-
-        if (cfg.verbose && (ep == 0u || ep + 1u == cfg.epochs || (ep + 1u) % 5u == 0u)) {
-            std::cout << "[cynfi-train][GPU: " << rep.deviceName << "] epoch " << (ep + 1u)
-                      << "/" << cfg.epochs << "  loss=" << epLoss << "\n";
-        }
-    }
-
-    if (isExtrap) {
-        if (auto st = sess.downloadExtrapNetwork(dev->computeQueue, dev->commandPool, ioNet); !st.ok()) return st;
-    } else {
-        if (auto st = sess.downloadInterpNetwork(dev->computeQueue, dev->commandPool, ioNet); !st.ok()) return st;
-    }
-    return rep;
 }
 
 } // namespace cynfi::vk

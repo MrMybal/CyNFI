@@ -4,7 +4,7 @@ title: Intégration Vulkan
 description: Enregistrer la synthèse dans les tampons de commandes de l’hôte.
 section: Intégration
 order: 4
-sourceRevision: 1
+sourceRevision: 2
 parent: pipeline
 ---
 
@@ -17,7 +17,7 @@ Incluez `<cynfi/vk/session.hpp>` et liez `cynfi::vk`. Créez une `cynfi::vk::VkN
 ## Enregistrement {#recording}
 
 1. Créez une session avec dimensions, configuration du pipeline et backend souhaité.
-2. Pour la reconstruction neuronale, chargez un paquet compatible avec `uploadModelPackage(queue, cmdPool, pkg)`. Les fonctions d’envoi effectuent un transfert synchrone.
+2. Pour la reconstruction neuronale, obtenez la taille de transfert avec `prepareModelPackage(pkg)`, écrivez-la dans une mémoire visible par l’hôte qui vous appartient et enregistrez `recordUploadModelPackage(cmd, pkg, staging)`. La session ne soumet, n’attend ni ne mappe jamais la mémoire ; `cynfi::vk_tools` propose des aides synchrones `*Sync` pour les outils et les tests.
 3. Enregistrez `recordPrepareFlow(cmd, inputs)` une fois par paire.
 4. Enregistrez `recordSynthesizeFrame(cmd, inputs, request, outColor)` pour chaque fraction et contrôlez chaque statut.
 5. Soumettez et attendez avec la synchronisation habituelle de l’hôte avant de réutiliser ou libérer les ressources.
@@ -30,6 +30,6 @@ Quand `maxFramesInFlight > 0`, appelez `beginFrame(slot)` seulement après la fi
 
 La session GPU accepte `Auto`, `Analytical`, `GpuFp16`, `GpuDp4a`, `GpuCoopMat` et `GpuCoopVec`. Leur prise en charge dépend du périphérique. FP16/DP4a/CoopVec utilisent l’inférence intégrée CyNNL ; CoopMat utilise un noyau CyNFI à matrices coopératives. Contrôlez le statut de création/setBackend et `activeBackend()` pour connaître le chemin sélectionné.
 
-`VkStageTimestampSlots` réserve huit horodatages : flot, reprojection, mélange et UI utilisent chacun deux créneaux. Lisez les résultats après la fin du travail. Les diagnostics synchrones comme `readLastSceneCutStats()` servent à l’inspection et peuvent bloquer une boucle temps réel.
+`VkStageTimestampSlots` réserve huit horodatages : flot, reprojection, mélange et UI utilisent chacun deux créneaux. Lisez les résultats après la fin du travail. Les statistiques de changement de scène se lisent avec `recordSceneCutStatsReadback(cmd, dst)` puis `decodeSceneCutStats()` une fois le travail terminé.
 
 Lancez les tests Vulkan avec `--validation` sur votre GPU cible. La compilation des shaders ne vérifie ni le comportement du pilote ni la synchronisation de l’application.

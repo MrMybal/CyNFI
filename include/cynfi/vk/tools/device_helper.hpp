@@ -1,20 +1,32 @@
 // Copyright (c) 2026 CyNFI Contributors
 // SPDX-License-Identifier: MIT
 //
-// Optional standalone Vulkan 1.3 device creation helper for CLI tools, tests, and benchmarks.
-// NOTE: cynfi::vk::VkNfiSession NEVER owns VkDevice — host engines inject their own VkContext.
+// Standalone Vulkan 1.3 device for CLI tools, tests and benchmarks (target cynfi::vk_tools, not
+// for a host engine). cynfi::vk::VkNfiSession never owns a VkDevice: a host gives its own VkContext.
 //
-// The device is created with exactly what cynnl::vk::queryDeviceRequirements() asks for (CyNNL 0.3),
+// The device is created with exactly what cynnl::vk::queryDeviceRequirements() asks for (CyNNL 0.4),
 // and the enabled feature chain / extension list is forwarded to VkContext::create(), so the
 // capabilities CyNNL reports match what is really enabled.
 
 #pragma once
 
 #include "cynfi/vk/context.hpp"
+#include "cynfi/vk/shader_source.hpp"
+
+#include "cynnl/vk/shader_source.hpp"
 
 #include <memory>
 
 namespace cynfi::vk {
+
+// SPIR-V for tools when a library was built without embedded programs (CYNFI_EMBED_SPIRV=OFF,
+// CYNNL_EMBED_SPIRV=OFF): loaded from $CYNFI_SPIRV_DIR / $CYNNL_SPIRV_DIR, or else from the
+// directories the build wrote them to. Each pointer is null when that library embeds its programs.
+struct ToolSpirv {
+    std::unique_ptr<cynnl::vk::SpirvLibrary> cynnl; // for ExternalVkContext::shaderSource
+    std::unique_ptr<NfiSpirvLibrary>         nfi;   // for VkNfiSessionCreateInfo::shaderSource
+};
+[[nodiscard]] Result<ToolSpirv> loadToolSpirv();
 
 struct StandaloneVkDevice {
     VkInstance       instance       = VK_NULL_HANDLE;
@@ -30,6 +42,18 @@ struct StandaloneVkDevice {
     // process (e.g. a host's VkDebugUtilsMessengerEXT could no longer be destroyed).
     PFN_vkDestroyInstance     destroyInstanceFn   = nullptr;
     PFN_vkGetDeviceProcAddr   getDeviceProcAddrFn = nullptr;
+
+    // What the device was created with (its feature chain points into this object).
+    std::unique_ptr<DeviceRequirements> requirements;
+    // Programs of libraries built without embedded SPIR-V (see loadToolSpirv).
+    ToolSpirv spirv;
+
+    // Source to put in VkNfiSessionCreateInfo::shaderSource (nullptr = embedded programs).
+    [[nodiscard]] const IShaderBinarySource* nfiShaderSource() const noexcept { return spirv.nfi.get(); }
+
+    // The ExternalVkContext `ctx` was created from: create another VkContext on the same device,
+    // e.g. with disableCooperativeVector / disableCooperativeMatrix to force the common path.
+    [[nodiscard]] ExternalVkContext externalContext() const noexcept;
 
     StandaloneVkDevice() = default;
     ~StandaloneVkDevice() { destroy(); }

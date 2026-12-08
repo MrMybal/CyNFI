@@ -4,7 +4,7 @@ title: Vulkan integration
 description: Record synthesis into host-owned command buffers.
 section: Integration
 order: 4
-revision: 1
+revision: 2
 parent: pipeline
 ---
 
@@ -17,7 +17,7 @@ Include `<cynfi/vk/session.hpp>` and link `cynfi::vk`. Create a `cynfi::vk::VkNf
 ## Recording {#recording}
 
 1. Create a session with the frame dimensions, pipeline config and requested backend.
-2. For neural reconstruction, upload a compatible package with `uploadModelPackage(queue, cmdPool, pkg)`. Upload helpers perform a synchronous transfer.
+2. For neural reconstruction, get the staging size from `prepareModelPackage(pkg)`, write it into host-visible memory you own, and record `recordUploadModelPackage(cmd, pkg, staging)`. The session never submits, waits or maps memory; `cynfi::vk_tools` offers synchronous `*Sync` helpers for tools and tests.
 3. Record `recordPrepareFlow(cmd, inputs)` once per pair.
 4. Record `recordSynthesizeFrame(cmd, inputs, request, outColor)` for each desired fraction, checking every returned status.
 5. Submit and wait using the host's normal synchronization before reusing or freeing resources.
@@ -30,6 +30,6 @@ When `maxFramesInFlight > 0`, call `beginFrame(slot)` only after the previous GP
 
 `Auto`, `Analytical`, `GpuFp16`, `GpuDp4a`, `GpuCoopMat` and `GpuCoopVec` are GPU-session choices. Support varies by device. FP16/DP4a/CoopVec use CyNNL's inline inference bindings; CoopMat uses a CyNFI cooperative-matrix kernel. Check creation/setBackend status and `activeBackend()` rather than assuming a requested path was selected.
 
-`VkStageTimestampSlots` reserves eight timestamps: flow, warp, blend and UI each use two slots. Read results after the work completes. Synchronous diagnostics such as `readLastSceneCutStats()` are for inspection and can stall a real-time loop.
+`VkStageTimestampSlots` reserves eight timestamps: flow, warp, blend and UI each use two slots. Read results after the work completes. Scene-cut statistics are read with `recordSceneCutStatsReadback(cmd, dst)` then `decodeSceneCutStats()` once the work has completed.
 
 Run the Vulkan test executable with `--validation` on your target GPU. A successful shader build does not verify driver behavior or application synchronization.

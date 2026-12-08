@@ -1,11 +1,21 @@
-# CyNFI 0.1.0
+# CyNFI 0.2.0
 
 Distribution des sources. Aucun statut Alpha, Beta ou Stable n’est établi, et aucun téléchargement d’application précompilée n’est fourni ici.
+
+## Changements de la 0.2.0
+
+- Nécessite CyNNL **0.4.x** (`4b3812b`) ; CyNNL 0.3 n’est plus accepté.
+- `cynfi::vk` ne fait qu’enregistrer : il ne soumet, n’attend ni ne mappe jamais la mémoire. Les transferts passent par `prepareNetwork`, `recordUploadNetwork`, `recordDownloadNetwork`/`applyDownloadNetwork`, `recordReinitializeNetwork`, `prepareModelPackage`/`recordUploadModelPackage` et `recordSceneCutStatsReadback`/`decodeSceneCutStats`.
+- Les aides synchrones (`uploadNetworkSync`, `downloadNetworkSync`, `readSceneCutStatsSync`, `readTrainLossSync`…) et `StandaloneVkDevice` passent dans la nouvelle cible `cynfi::vk_tools` ; `trainNfiModelGpu` passe dans `cynfi/train/trainer_gpu.hpp`.
+- Le SPIR-V peut venir de l’hôte : `VkNfiSessionCreateInfo::shaderSource`, `NfiSpirvLibrary`, `nfiSpirvPrograms()` ; `-DCYNFI_EMBED_SPIRV=OFF` compile la bibliothèque sans SPIR-V intégré. Les 21 programmes sont listés dans `src/vk/programs.inc`.
+- `setWeightsFrozen`, `deterministicTraining` et les options hôte de CyNNL 0.4 (`disableCooperativeVector`/`Matrix`, callbacks d’allocation, cache de pipelines) sont respectés.
+- Compilation moteur : `CYNFI_CYNGINE_TIER` (Debug/Development/Test/Shipping) et `CYNFI_CYNGINE_STRICT` (`/W4 /WX`) ; aucun téléchargement à la configuration (doctest est dans `third_party/`). Voir [docs/BuildManifest.fr.md](docs/BuildManifest.fr.md).
+- Résultats numériques inchangés sur le chemin du périphérique ; le chemin commun forcé (FP16) reste à moins de 1e-3 d’écart moyen des chemins coopératifs.
 
 ## Fonctions incluses
 
 - Interpolation/extrapolation CPU et Vulkan, avec ×2/×3/×4 et fractions continues.
-- Intégration de CyNNL 0.3.x, repli analytique et préréglages neuronaux Tiny/Balanced/Ultra.
+- Intégration de CyNNL 0.4.x, repli analytique et préréglages neuronaux Tiny/Balanced/Ultra.
 - Gestion des changements de scène, flot optique hybride, reprojection déterministe guidée par la profondeur et composition séparée du HUD.
 - Entraînement CPU/GPU, validation sur des séquences synthétiques réservées et modèles `.cynfi` v2 avec lecture du format v1.
 - Documentation anglaise et française générée avec CyDoc 0.2.0.

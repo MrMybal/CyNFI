@@ -4,7 +4,7 @@ title: Model packages
 description: Load, save and validate the versioned .cynfi format.
 section: Reference
 order: 6
-revision: 1
+revision: 2
 parent: overview
 ---
 
@@ -14,7 +14,7 @@ Include `<cynfi/core/format.hpp>`. `loadCynfiFile(path)` returns `Result<NfiMode
 
 `NfiModelPackage` contains `config` and optional interpolation/extrapolation `cynnl::CpuNetwork` instances. The network contract is 32 inputs, 10 outputs, identity encoding and one network; validation also checks topology compatibility. Use `makeNfiNetworkConfig(preset)` rather than constructing an unrelated network. Neural backend selection does not supply trained weights.
 
-For Vulkan, create the session with the desired configuration and upload with `uploadModelPackage()`. Keep the model configuration and session configuration consistent.
+For Vulkan, create the session with the desired configuration and size a staging range with `prepareModelPackage()` and record the transfer with `recordUploadModelPackage()` (tools may use `uploadModelPackageSync()` from `cynfi::vk_tools`). Keep the model configuration and session configuration consistent.
 
 ## Binary layout {#format}
 

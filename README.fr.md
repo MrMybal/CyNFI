@@ -9,7 +9,7 @@
     <td width="400" align="center" valign="middle"><strong>CyNFI</strong></td>
     <td width="300" align="right" valign="top">
       <p><sub>Licence de la bibliothèque</sub><br><a href="LICENSE"><strong>MIT</strong></a></p>
-      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>0.1.0</strong></a><br><strong>Distribution des sources</strong></p>
+      <p><sub>Version</sub><br><a href="VERSION.fr.md"><strong>0.2.0</strong></a><br><strong>Distribution des sources</strong></p>
       <p><sub>C++20 · CPU / Vulkan 1.3 optionnel</sub></p>
     </td>
   </tr>
@@ -17,9 +17,9 @@
 
 <h1 align="center">CyNFI — Cy Neural Frame Interpolation</h1>
 
-CyNFI est une bibliothèque C++20 indépendante du moteur, destinée aux développeurs qui intègrent l’interpolation et l’extrapolation d’images dans un rendu. Elle associe vecteurs de mouvement du moteur, flot optique photométrique, reprojection guidée par la profondeur et petit réseau neuronal fondé sur [CyNNL 0.3](https://github.com/MrMybal/CyNNL).
+CyNFI est une bibliothèque C++20 indépendante du moteur, destinée aux développeurs qui intègrent l’interpolation et l’extrapolation d’images dans un rendu. Elle associe vecteurs de mouvement du moteur, flot optique photométrique, reprojection guidée par la profondeur et petit réseau neuronal fondé sur [CyNNL 0.4](https://github.com/MrMybal/CyNNL).
 
-> **0.1.0 · Distribution des sources**
+> **0.2.0 · Distribution des sources**
 >
 > Compilez la bibliothèque et les outils d’entraînement depuis les sources. Aucun statut Alpha, Beta ou Stable n’a été établi. Consultez les [notes de version et limites](VERSION.fr.md).
 
@@ -45,13 +45,13 @@ Commencez avec le backend CPU analytique, puis chargez des modèles `.cynfi` ent
 
 ## Installation
 
-Ce dépôt distribue les sources. Utilisez un compilateur C++20, CMake 3.24+, Ninja et CyNNL **0.3.x**. La compilation CPU ne nécessite ni SDK Vulkan ni GPU. Windows et Linux sont les cibles configurées pour la CI ; les autres plateformes demandent leur propre validation.
+Ce dépôt distribue les sources. Utilisez un compilateur C++20, CMake 3.24+, Ninja et CyNNL **0.4.x**. La compilation CPU ne nécessite ni SDK Vulkan ni GPU. Windows et Linux sont les cibles configurées pour la CI ; les autres plateformes demandent leur propre validation.
 
-Le dépôt CyNNL est actuellement privé ; la compilation nécessite son accès ou un paquet CyNNL 0.3 installé. GitHub Actions nécessite un secret de dépôt `CYNNL_TOKEN` disposant d’un accès en lecture à cette dépendance.
+Le dépôt CyNNL est actuellement privé ; la compilation nécessite son accès ou un paquet CyNNL 0.4 installé. GitHub Actions nécessite un secret de dépôt `CYNNL_TOKEN` disposant d’un accès en lecture à cette dépendance.
 
-CyNNL 0.2 est incompatible. Les commandes de récupération ci-dessous nécessitent que le commit 0.3 épinglé soit accessible à distance. En attendant sa publication, pointez `CYNNL_DIR` vers un checkout local CyNNL 0.3 ou utilisez un paquet 0.3 installé ; la CI distante reste dépendante de cette publication.
+CyNNL 0.3 et les versions antérieures sont incompatibles. Les commandes de récupération ci-dessous nécessitent que le commit 0.4 épinglé soit accessible à distance. En attendant sa publication, pointez `CYNNL_DIR` vers un checkout local CyNNL 0.4 ou utilisez un paquet 0.4 installé ; la CI distante reste dépendante de cette publication.
 
-L’exécution GPU nécessite un périphérique Vulkan 1.3 et un pilote compatible. CyNNL fournit le compilateur Slang, les en-têtes Vulkan et volk lors de la configuration. Les backends accélérés optionnels nécessitent les fonctions matérielles correspondantes.
+L’exécution GPU nécessite un périphérique Vulkan 1.3 et un pilote compatible. CyNNL fournit le compilateur Slang, les en-têtes Vulkan et volk lors de la configuration ; rien d’autre n’est téléchargé (doctest est dans `third_party/`). Les backends accélérés optionnels nécessitent les fonctions matérielles correspondantes.
 
 Téléchargez ou clonez le dépôt complet pour lire le manuel : ouvrez `Documentation/Documentation.html` avec son dossier `DocData/` adjacent. Le lecteur de fichiers de GitHub affiche le code HTML au lieu d’exécuter ce manuel.
 
@@ -59,7 +59,7 @@ Téléchargez ou clonez le dépôt complet pour lire le manuel : ouvrez `Documen
 
 ```sh
 git clone https://github.com/MrMybal/CyNNL.git
-git -C CyNNL checkout 48208809c274b5b555663325e891bd58ecf72580
+git -C CyNNL checkout 4b3812b8ad0faa3276dbea9f70422735d066866f
 git clone https://github.com/MrMybal/CyNFI.git
 cd CyNFI
 cmake --preset cpu-release -DCYNNL_DIR=../CyNNL
@@ -67,7 +67,7 @@ cmake --build --preset cpu-release --parallel
 ctest --preset cpu-release
 ```
 
-Sous Windows, lancez ces commandes dans un terminal développeur Visual Studio x64. La première configuration télécharge les dépendances de compilation.
+Sous Windows, lancez ces commandes dans un terminal développeur Visual Studio x64. Pour reproduire une compilation du moteur (Clang 23.1.7, `/W4 /WX`, un des quatre paliers), ajoutez `-DCYNFI_CYNGINE_TIER=Development` avec le fichier de chaîne d’outils du moteur ; voir le [manifeste de compilation](docs/BuildManifest.fr.md).
 
 <details>
 <summary>Compilation Vulkan, entraînement et intégration</summary>
@@ -81,7 +81,7 @@ cmake --build --preset vk-release --parallel
 
 Sous Windows, les exécutables portent le suffixe `.exe`. La commande de validation nécessite la couche Khronos. Pour l’entraînement CPU, utilisez `./build/cpu-release/cynfi-train --backend cpu` avec les mêmes options de modèle.
 
-Les projets consommateurs utilisent `add_subdirectory()` et lient `cynfi::core`, `cynfi::train` ou `cynfi::vk`. Un paquet CyNNL 0.3 installé peut être sélectionné avec `-DCYNFI_USE_INSTALLED_CYNNL=ON` et `CMAKE_PREFIX_PATH`. Consultez le [guide de compilation](Documentation/Documentation.html#/fr/build), l’[intégration CPU](Documentation/Documentation.html#/fr/cpu) et l’[intégration Vulkan](Documentation/Documentation.html#/fr/vulkan).
+Les projets consommateurs utilisent `add_subdirectory()` et lient `cynfi::core` ou `cynfi::vk` (exécution : enregistre dans vos listes de commandes, ne soumet ni n’attend jamais). `cynfi::vk_tools` (périphérique autonome, aides synchrones) et `cynfi::train` (entraînement hors ligne) sont réservés aux outils et aux tests. `-DCYNFI_EMBED_SPIRV=OFF` laisse le SPIR-V hors de la bibliothèque : fournissez-le par `VkNfiSessionCreateInfo::shaderSource` (`NfiSpirvLibrary::loadDirectory`). Un paquet CyNNL 0.4 installé peut être sélectionné avec `-DCYNFI_USE_INSTALLED_CYNNL=ON` et `CMAKE_PREFIX_PATH`. Consultez le [guide de compilation](Documentation/Documentation.html#/fr/build), l’[intégration CPU](Documentation/Documentation.html#/fr/cpu) et l’[intégration Vulkan](Documentation/Documentation.html#/fr/vulkan).
 
 </details>
 
@@ -93,10 +93,10 @@ CyNFI utilise la [licence MIT](LICENSE). Conservez les notices applicables lors 
 
 | Bibliothèque · sources | Licence · texte | Utilisation / périmètre |
 | --- | --- | --- |
-| [CyNNL 0.3](https://github.com/MrMybal/CyNNL) | [MIT](.CyDocBuild/assets/licenses/CyNNL.txt) | Inférence et entraînement ; dépendance C++ obligatoire |
+| [CyNNL 0.4](https://github.com/MrMybal/CyNNL) | [MIT](.CyDocBuild/assets/licenses/CyNNL.txt) | Inférence et entraînement ; dépendance C++ obligatoire |
 | [doctest 2.4.11](https://github.com/doctest/doctest/tree/v2.4.11) | [MIT](.CyDocBuild/assets/licenses/doctest.txt) | Tests uniquement |
-| [Vulkan-Headers 1.4.309](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.309) | [MIT / Apache-2.0](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.309/LICENSES) | En-têtes de compilation Vulkan optionnels |
-| [volk](https://github.com/zeux/volk/tree/vulkan-sdk-1.4.309.0) | [MIT](.CyDocBuild/assets/licenses/volk.txt) | Chargeur Vulkan optionnel à l’exécution |
+| [Vulkan-Headers 1.4.350](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.350) | [MIT / Apache-2.0](https://github.com/KhronosGroup/Vulkan-Headers/tree/v1.4.350/LICENSES) | En-têtes de compilation Vulkan optionnels |
+| [volk 1.4.350](https://github.com/zeux/volk) | [MIT](.CyDocBuild/assets/licenses/volk.txt) | Chargeur Vulkan optionnel à l’exécution |
 | [Slang](https://github.com/shader-slang/slang) | [MIT / notices des composants](https://github.com/shader-slang/slang/blob/master/LICENSE) | Compilateur de shaders fourni par CyNNL |
 | [CyDoc 0.2.0](https://github.com/MrMybal/CyDoc) | [MIT](Documentation/DocData/assets/licenses/CyDoc.txt) | Génération de documentation et lecteur distribué |
 | [marked](https://github.com/markedjs/marked), [Prism](https://github.com/PrismJS/prism), [esbuild](https://github.com/evanw/esbuild) | [MIT](Documentation/DocData/assets/licenses/THIRD-PARTY.txt) | Compilation, coloration et regroupement du manuel ; aucune dépendance C++ à l’exécution |
