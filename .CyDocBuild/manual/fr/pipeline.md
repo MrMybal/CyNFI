@@ -4,7 +4,7 @@ title: Entrées et pipeline
 description: Fournir des couleurs, profondeurs, mouvements et HUD cohérents.
 section: Intégration
 order: 2
-sourceRevision: 2
+sourceRevision: 3
 parent: overview
 ---
 
@@ -27,6 +27,8 @@ Les vecteurs NaN/Inf deviennent nuls ; les vecteurs finis sont bornés à ±8192
 
 Les couleurs sont linéaires, dans n’importe quelle exposition ou unité. Chaque paire d’images reçoit une échelle, calculée sur la luminance au 1/16 des deux images (`SceneCutStats::exposureScale`), qui la ramène à un niveau de référence. Les seuils de changement de scène, les coûts de mise en correspondance photométrique et les couleurs lues par le réseau utilisent cette échelle. Les couleurs de sortie ne sont jamais remises à l’échelle : multiplier les deux entrées par un facteur multiplie la sortie par ce même facteur. Les deux images d’une paire doivent avoir la même exposition.
 
+Les statistiques de changement de scène limitent la luminance de chaque cellule au 1/16 à 2 unités normalisées en exposition (`kSceneCutMaxLuma`) : un soleil ou un éclair de tir qui traverse l’écran n’est pas pris pour un changement de scène.
+
 ## Étapes de traitement {#stages}
 
 1. Construire une pyramide de luminance et détecter les changements de scène. Le repli sélectionne une image de référence au lieu de mélanger des scènes sans rapport.
@@ -34,6 +36,8 @@ Les couleurs sont linéaires, dans n’importe quelle exposition ou unité. Chaq
 3. Reprojeter en privilégiant la profondeur la plus proche. La clé profondeur/erreur gagne d’abord, puis le plus petit indice source départage les égalités, ce qui rend le résultat déterministe. Collecter les échantillons par interpolation bilinéaire.
 4. Estimer la visibilité et un noyau de correction 3×3 normalisé guidé par la profondeur, avec un réseau entraîné ou des poids analytiques.
 5. Composer la surcouche UI séparée.
+
+En extrapolation, une image qui bouge trop vite est remplacée par I1 : le garde-fou se déclenche quand plus de 1 % des pixels se déplacent de plus de `WarpConfig::extrapMaxSafeFlowPx`. Cette valeur s’exprime en pixels d’une image de 1920 pixels de large : 140, la valeur par défaut, représente 93 px en 1280 et 280 px en 3840. Quelques vecteurs corrompus ne le déclenchent pas. Là où aucune des deux images ne couvre un pixel, la sortie prolonge le bord de l’image le long du mouvement.
 
 Les caractéristiques neuronales ont 32 composantes. Dix logits donnent une visibilité après sigmoïde et neuf poids de noyau après softmax. La couleur reconstruite est une combinaison convexe des échantillons reprojetés ; elle ne peut pas inventer les détails absents.
 

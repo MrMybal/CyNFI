@@ -4,13 +4,13 @@ title: Paquets de modèles
 description: Charger, enregistrer et valider le format .cynfi versionné.
 section: Référence
 order: 6
-sourceRevision: 2
+sourceRevision: 3
 parent: overview
 ---
 
 ## Charger et enregistrer {#loading}
 
-Incluez `<cynfi/core/format.hpp>`. `loadCynfiFile(path)` renvoie `Result<NfiModelPackage>` ; contrôlez-le avant de déplacer le paquet vers `CpuNfiSession::createFromModel()`. `saveCynfiFile(pkg, path)` renvoie `Status`. Les équivalents en mémoire sont `deserializeCynfiModel(bytes)` et `serializeCynfiModel(pkg)`.
+Incluez `<cynfi/core/format.hpp>`. `loadCynfiFile(path)` renvoie `Result<NfiModelPackage>` ; contrôlez-le avant de déplacer le paquet vers `CpuNfiSession::createFromModel()`. `saveCynfiFile(pkg, path)` renvoie `Status` et remplace le fichier d’un seul coup : en cas d’échec, l’ancien fichier reste intact. Les équivalents en mémoire sont `deserializeCynfiModel(bytes)` et `serializeCynfiModel(pkg)`.
 
 `NfiModelPackage` contient `config` et des instances `cynnl::CpuNetwork` d’interpolation/extrapolation optionnelles. Le contrat impose 32 entrées, 10 sorties, un encodage identité et un seul réseau ; la validation contrôle aussi la compatibilité de topologie. Utilisez `makeNfiNetworkConfig(preset)` plutôt qu’un réseau sans rapport. Choisir un backend neuronal ne fournit pas de poids entraînés.
 

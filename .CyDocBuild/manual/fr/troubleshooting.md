@@ -4,7 +4,7 @@ title: Dépannage
 description: Résoudre les erreurs de configuration, backends indisponibles et artefacts.
 section: Référence
 order: 7
-sourceRevision: 2
+sourceRevision: 3
 parent: overview
 ---
 
@@ -28,7 +28,7 @@ Contrôlez sens des vecteurs et unités en pixels, profondeur linéaire, dimensi
 
 ## Mesurer une intégration lente {#performance}
 
-Préparez le flot une fois par paire réelle, réutilisez-le pour toutes les fractions et évitez les lectures synchrones dans la boucle d’image. Sur CPU, des identifiants stables réutilisent les pyramides de luminance. Sur GPU, mesurez séparément les quatre étapes. Comparez chemins analytique et neuronal avec les mêmes entrées et résolution.
+Préparez le flot une fois par paire réelle, réutilisez-le pour toutes les fractions et évitez les lectures synchrones dans la boucle d’image. Des identifiants d’image stables réutilisent les pyramides de luminance, sur CPU et GPU. Sur GPU, mesurez séparément les quatre étapes. Comparez chemins analytique et neuronal avec les mêmes entrées et résolution.
 
 ## Signaler un problème {#report}
 

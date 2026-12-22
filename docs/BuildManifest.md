@@ -22,8 +22,8 @@ generated version header).
 
 `src/vk/programs.inc` is included by `src/vk/shader_source.cpp` (include directory `src/vk/`).
 
-Tests: `tests/cpu/*.cpp` (`cynfi-tests-cpu`, 16 cases, no GPU, linked to `cynfi_train`) and
-`tests/vulkan/main_vk_tests.cpp` (`cynfi-tests-vulkan`, 4 cases, linked to `cynfi_vk_tools` and,
+Tests: `tests/cpu/*.cpp` (`cynfi-tests-cpu`, 26 cases, no GPU, linked to `cynfi_train`) and
+`tests/vulkan/main_vk_tests.cpp` (`cynfi-tests-vulkan`, 11 cases, linked to `cynfi_vk_tools` and,
 when it exists, `cynnl_vk_headless`). Benchmarks: `bench/` (optional).
 
 ## 1. Files compiled with their own options

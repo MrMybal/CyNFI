@@ -4,13 +4,13 @@ title: Model packages
 description: Load, save and validate the versioned .cynfi format.
 section: Reference
 order: 6
-revision: 2
+revision: 3
 parent: overview
 ---
 
 ## Load and save {#loading}
 
-Include `<cynfi/core/format.hpp>`. `loadCynfiFile(path)` returns `Result<NfiModelPackage>`; check it before moving the package to `CpuNfiSession::createFromModel()`. `saveCynfiFile(pkg, path)` returns `Status`. In-memory equivalents are `deserializeCynfiModel(bytes)` and `serializeCynfiModel(pkg)`.
+Include `<cynfi/core/format.hpp>`. `loadCynfiFile(path)` returns `Result<NfiModelPackage>`; check it before moving the package to `CpuNfiSession::createFromModel()`. `saveCynfiFile(pkg, path)` returns `Status` and replaces the file at once: on failure the previous file is left as it was. In-memory equivalents are `deserializeCynfiModel(bytes)` and `serializeCynfiModel(pkg)`.
 
 `NfiModelPackage` contains `config` and optional interpolation/extrapolation `cynnl::CpuNetwork` instances. The network contract is 32 inputs, 10 outputs, identity encoding and one network; validation also checks topology compatibility. Use `makeNfiNetworkConfig(preset)` rather than constructing an unrelated network. Neural backend selection does not supply trained weights.
 

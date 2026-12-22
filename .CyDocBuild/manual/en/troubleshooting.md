@@ -4,7 +4,7 @@ title: Troubleshooting
 description: Resolve configuration errors, unsupported backends and visible artifacts.
 section: Reference
 order: 7
-revision: 2
+revision: 3
 parent: overview
 ---
 
@@ -28,7 +28,7 @@ Check motion-vector direction and pixel units, linear depth, matching frame dime
 
 ## Profile a slow integration {#performance}
 
-Prepare flow once for each real pair, reuse it for all generated fractions, and avoid synchronous readbacks in the frame loop. On CPU, stable frame IDs enable luminance-pyramid reuse. On GPU, measure the four stage intervals independently. Compare analytical and neural paths with the same input and resolution.
+Prepare flow once for each real pair, reuse it for all generated fractions, and avoid synchronous readbacks in the frame loop. Stable frame IDs enable luminance-pyramid reuse, on CPU and GPU. On GPU, measure the four stage intervals independently. Compare analytical and neural paths with the same input and resolution.
 
 ## Report a problem {#report}
 

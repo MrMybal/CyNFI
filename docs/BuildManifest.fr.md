@@ -22,8 +22,8 @@ code C++ (pas d'en-tête de version généré).
 
 `src/vk/programs.inc` est inclus par `src/vk/shader_source.cpp` (dossier d'inclusion `src/vk/`).
 
-Tests : `tests/cpu/*.cpp` (`cynfi-tests-cpu`, 16 cas, sans GPU, liés à `cynfi_train`) et
-`tests/vulkan/main_vk_tests.cpp` (`cynfi-tests-vulkan`, 4 cas, liés à `cynfi_vk_tools` et, quand il
+Tests : `tests/cpu/*.cpp` (`cynfi-tests-cpu`, 26 cas, sans GPU, liés à `cynfi_train`) et
+`tests/vulkan/main_vk_tests.cpp` (`cynfi-tests-vulkan`, 11 cas, liés à `cynfi_vk_tools` et, quand il
 existe, à `cynnl_vk_headless`). Mesures : `bench/` (facultatif).
 
 ## 1. Fichiers compilés avec des options à eux
