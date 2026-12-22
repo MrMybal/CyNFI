@@ -570,8 +570,9 @@ Result<VkNfiSession> VkNfiSession::create(const VkContext& ctx, const VkNfiSessi
     }
     const auto& caps = ctx.capabilities();
     // The training loss reduces with subgroup arithmetic.
-    if (!caps.supportsSubgroupArithmetic) {
-        return Status::error(StatusCode::Unsupported, "VkNfiSession needs subgroup arithmetic in compute shaders");
+    if (info.enableTraining && !caps.supportsSubgroupArithmetic) {
+        return Status::error(StatusCode::Unsupported,
+                             "VkNfiSession: training needs subgroup arithmetic in compute shaders");
     }
 
     std::unique_ptr<Impl> impl(new Impl()); // Impl's operator new: CyNNL's host allocator

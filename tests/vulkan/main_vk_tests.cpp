@@ -25,6 +25,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -1757,7 +1758,16 @@ TEST_CASE("Vulkan host contract: record transfers, frozen weights, forced common
         CHECK(lib.size() == n.value());
         for (const auto& prog : cynfi::vk::nfiSpirvPrograms()) {
             CHECK(cynfi::vk::findNfiSpirvProgram(prog.name) == &prog);
-            CHECK_FALSE(lib.spirv(prog.name).empty());
+            const auto code = lib.spirv(prog.name);
+            REQUIRE(code.size() > 5u);
+            // Only the training programs may need subgroup arithmetic: VkNfiSession::create asks for it
+            // when training is enabled. OpCapability = 17, GroupNonUniformArithmetic = 63.
+            bool subgroupArithmetic = false;
+            for (size_t w = 5u; w + 1u < code.size() && (code[w] & 0xFFFFu) == 17u; w += code[w] >> 16u) {
+                subgroupArithmetic = subgroupArithmetic || code[w + 1u] == 63u;
+            }
+            CAPTURE(std::string(prog.name));
+            CHECK((!subgroupArithmetic || std::string_view(prog.name).starts_with("train_")));
             if (cynfi::vk::hasEmbeddedNfiSpirv()) {
                 CHECK(lib.spirv(prog.name).size() == cynfi::vk::embeddedNfiSpirv(prog.name).size());
             }

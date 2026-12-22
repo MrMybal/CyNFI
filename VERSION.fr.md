@@ -23,6 +23,7 @@ Corrections :
 - Un panoramique rapide en extrapolation ne laisse plus de bande noire au bord de l’écran. Quand aucune des deux images ne couvre un pixel et que rien de valide ne se trouve à moins de 32 pixels, la sortie prolonge le bord de l’image le long du mouvement.
 - Une petite source très lumineuse en HDR linéaire (soleil, éclair de tir) ne déclenche plus de fausse coupe. Les statistiques de changement de scène font la moyenne de la luminance au 1/16 limitée à 2 unités normalisées en exposition (`kSceneCutMaxLuma`, cinq fois le niveau de référence). Les seuils gardent leur valeur et leur sens.
 - Un seul vecteur de mouvement corrompu ne coupe plus l’extrapolation de toute l’image. Le garde-fou exige maintenant plus de 1 % des pixels au-dessus de sa limite, et la limite suit la largeur de l’image.
+- `VkNfiSession` ne refuse plus un GPU sans arithmétique de sous-groupe, sauf si l’entraînement est activé : les programmes de génération d’images ne l’utilisent plus.
 
 À vérifier lors d’une mise à jour :
 

@@ -23,6 +23,7 @@ Fixes:
 - Fast pans in extrapolation no longer leave a black band at the edge of the screen. Where neither frame covers a pixel and nothing valid lies within 32 pixels, the output continues the edge of the frame along the motion.
 - A small, very bright source in linear HDR (sun, muzzle flash) no longer triggers false scene cuts. The scene-cut statistics average the 1/16 luminance limited to 2 exposure-normalized units (`kSceneCutMaxLuma`, five times the reference level). The thresholds keep their values and their meaning.
 - One corrupt motion vector no longer disables extrapolation for the whole frame. The guardrail now needs more than 1 % of the pixels above its limit, and the limit follows the width of the frame.
+- `VkNfiSession` no longer refuses a GPU without subgroup arithmetic, unless training is enabled: the frame generation programs do not use it anymore.
 
 To check when upgrading:
 
