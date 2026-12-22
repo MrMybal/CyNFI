@@ -2,6 +2,27 @@
 
 Source distribution. No Alpha, Beta or Stable designation is established, and no prebuilt application download is provided here.
 
+## Changes since 0.2.0 (unreleased)
+
+Quality:
+
+- Exposure normalization: scene-cut thresholds, photometric matching and network inputs no longer depend on the exposure or the units of the colors. Output colors are never rescaled. See [Exposure](Documentation/Documentation.html#/en/pipeline#exposure).
+- Multi-resolution training: `NfiTrainConfig::resolutionScales`, `cynfi-train --scales 1,2,4`. Training submissions are kept short, so large frames do not run into the operating system's GPU timeout.
+- `OpticalFlowConfig::refineEngineMotionVectors` (default `true`, unchanged behavior): `false` keeps the engine's vectors when both directions are supplied and skips the photometric search.
+
+Speed (RTX 3090, 1080p, `Balanced`, `Auto` backend: 7.0 ms per generated frame before, 2.1 ms now):
+
+- CoopVec blend specialized per hidden width: shorter pipeline compilation and faster evaluation.
+- Warp resolve and gather merged into one pass, without the intermediate per-pixel buffers; the blend reads its visibility and depth neighborhoods from the warped colors.
+- Photometric search preloads its window on the CPU and the GPU.
+
+To check when upgrading:
+
+- `VkNfiSession::kSceneCutStatsBytes` is 36 (was 32) and `CynfiSceneCutGpuResult` ends with `exposureScale`.
+- The fourth channel of `lastWarp0Buffer()` / `lastWarp1Buffer()` is no longer alpha: analytical visibility, and visible depth (-1 for a hole).
+- 20 SPIR-V programs: `warp_resolve_win` no longer exists. Hosts that ship the SPIR-V must rebuild all of it.
+- A `.cynfi` file saved with `refineEngineMotionVectors = false` is refused by earlier versions; every other file is unchanged. Existing models load and work without retraining.
+
 ## Changes in 0.2.0
 
 - Requires CyNNL **0.4.x** (`4b3812b`); CyNNL 0.3 is no longer accepted.

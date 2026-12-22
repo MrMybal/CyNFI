@@ -23,21 +23,20 @@ Result<NfiTrainReport> trainNfiModelGpu(const NfiTrainConfig& cfg,
     if (dataset.empty()) {
         return Status::error(StatusCode::InvalidArgument, "trainNfiModelGpu: empty dataset");
     }
-    if (cfg.trainWidth == 0u || cfg.trainHeight == 0u ||
-        static_cast<uint64_t>(cfg.trainWidth) * cfg.trainHeight > UINT32_MAX / kNfiFeatureDim) {
-        return Status::error(StatusCode::InvalidArgument, "trainNfiModelGpu: invalid trainWidth/trainHeight");
-    }
-    {
-        const size_t n = static_cast<size_t>(cfg.trainWidth) * cfg.trainHeight;
-        for (const auto& smp : dataset) {
-            // Every sample is uploaded as whole trainWidth x trainHeight frames: shorter arrays
-            // would be read out of bounds.
-            if (smp.warp.width != cfg.trainWidth || smp.warp.height != cfg.trainHeight ||
-                smp.warp.warp0.size() < n || smp.warp.warp1.size() < n || smp.warp.aux.size() < n ||
-                smp.gtColor.size() < n || !std::isfinite(smp.fraction)) {
-                return Status::error(StatusCode::InvalidArgument,
-                                     "trainNfiModelGpu: every sample must be trainWidth x trainHeight with a finite fraction");
-            }
+    // Samples can have different sizes (NfiTrainConfig::resolutionScales): the session is created with
+    // the largest one. Every sample is uploaded as whole frames: shorter arrays would be read out of bounds.
+    uint32_t sessW = 0, sessH = 0;
+    for (const auto& smp : dataset) {
+        const uint64_t n = static_cast<uint64_t>(smp.warp.width) * smp.warp.height;
+        if (n == 0u || n > UINT32_MAX / kNfiFeatureDim ||
+            smp.warp.warp0.size() < n || smp.warp.warp1.size() < n || smp.warp.aux.size() < n ||
+            smp.gtColor.size() < n || !std::isfinite(smp.fraction)) {
+            return Status::error(StatusCode::InvalidArgument,
+                                 "trainNfiModelGpu: every sample must hold whole warp.width x warp.height frames and a finite fraction");
+        }
+        if (n > static_cast<uint64_t>(sessW) * sessH) {
+            sessW = smp.warp.width;
+            sessH = smp.warp.height;
         }
     }
     auto devRes = StandaloneVkDevice::create(cfg.gpuDeviceIndex);
@@ -47,8 +46,8 @@ Result<NfiTrainReport> trainNfiModelGpu(const NfiTrainConfig& cfg,
     auto dev = std::move(devRes.value());
 
     VkNfiSessionCreateInfo si{};
-    si.width = cfg.trainWidth;
-    si.height = cfg.trainHeight;
+    si.width = sessW;
+    si.height = sessH;
     si.config = cfg.pipeline;
     si.backend = Backend::Analytical; // training never synthesizes frames: no blend pipeline to create
     si.enableTraining = true;
@@ -69,8 +68,8 @@ Result<NfiTrainReport> trainNfiModelGpu(const NfiTrainConfig& cfg,
         GpuBuffer w0, w1, aux, gt;
         float frac = 0.5f;
         GenerationMode mode = GenerationMode::Interpolation;
+        NfiTrainStepOptions options{};
     };
-    const uint32_t N = cfg.trainWidth * cfg.trainHeight;
     constexpr VkBufferUsageFlags kStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     constexpr VkMemoryPropertyFlags kDev = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     constexpr VkMemoryPropertyFlags kHost = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -93,12 +92,14 @@ Result<NfiTrainReport> trainNfiModelGpu(const NfiTrainConfig& cfg,
 
     std::vector<GpuSample> gpuSamples(dataset.size());
     for (size_t i = 0; i < dataset.size(); ++i) {
+        const VkDeviceSize N = static_cast<VkDeviceSize>(dataset[i].warp.width) * dataset[i].warp.height;
         if (auto st = uploadArr(dataset[i].warp.warp0.data(), N * sizeof(Float4), gpuSamples[i].w0); !st.ok()) return st;
         if (auto st = uploadArr(dataset[i].warp.warp1.data(), N * sizeof(Float4), gpuSamples[i].w1); !st.ok()) return st;
         if (auto st = uploadArr(dataset[i].warp.aux.data(), N * sizeof(WarpAuxPixel), gpuSamples[i].aux); !st.ok()) return st;
         if (auto st = uploadArr(dataset[i].gtColor.data(), N * sizeof(Float4), gpuSamples[i].gt); !st.ok()) return st;
         gpuSamples[i].frac = dataset[i].fraction;
         gpuSamples[i].mode = dataset[i].mode;
+        gpuSamples[i].options = {dataset[i].warp.width, dataset[i].warp.height, dataset[i].warp.exposureScale};
     }
 
     // One loss slot per sample: the losses of a whole epoch are read back once (non-blocking steps).
@@ -122,20 +123,34 @@ Result<NfiTrainReport> trainNfiModelGpu(const NfiTrainConfig& cfg,
             std::swap(order[i - 1], order[j]);
         }
 
-        // Record the whole epoch into one command buffer: CyNNL's step state lives on the GPU.
-        Status recSt = Status::success();
-        auto st = submitOneShot(dev->ctx, dev->computeQueue, dev->commandPool, [&](VkCommandBuffer cmd) {
-            for (size_t k = 0; k < order.size() && recSt.ok(); ++k) {
-                const auto& gs = gpuSamples[order[k]];
-                recSt = sess.recordTrainStepFromWarp(cmd, gs.w0.slice(), gs.w1.slice(), gs.aux.slice(),
-                                                     gs.gt.slice(), gs.frac, gs.mode, cfg.loss);
-                if (recSt.ok()) {
-                    recSt = sess.recordTrainLossReadback(cmd, lossRb.slice(k * sizeof(float), sizeof(float)));
-                }
+        // Record many steps per command buffer (CyNNL's step state lives on the GPU), but keep each
+        // submission short: high-resolution samples would otherwise run into the OS's GPU timeout.
+        constexpr uint64_t kMaxPixelsPerSubmit = 8ull * 1024ull * 1024ull;
+        for (size_t begin = 0; begin < order.size();) {
+            size_t end = begin;
+            uint64_t pixels = 0;
+            while (end < order.size()) {
+                const auto& o = gpuSamples[order[end]].options;
+                const uint64_t n = static_cast<uint64_t>(o.width) * o.height;
+                if (end > begin && pixels + n > kMaxPixelsPerSubmit) break;
+                pixels += n;
+                ++end;
             }
-        });
-        if (!st.ok()) return st;
-        if (!recSt.ok()) return recSt;
+            Status recSt = Status::success();
+            auto st = submitOneShot(dev->ctx, dev->computeQueue, dev->commandPool, [&](VkCommandBuffer cmd) {
+                for (size_t k = begin; k < end && recSt.ok(); ++k) {
+                    const auto& gs = gpuSamples[order[k]];
+                    recSt = sess.recordTrainStepFromWarp(cmd, gs.w0.slice(), gs.w1.slice(), gs.aux.slice(),
+                                                         gs.gt.slice(), gs.frac, gs.mode, cfg.loss, gs.options);
+                    if (recSt.ok()) {
+                        recSt = sess.recordTrainLossReadback(cmd, lossRb.slice(k * sizeof(float), sizeof(float)));
+                    }
+                }
+            });
+            if (!st.ok()) return st;
+            if (!recSt.ok()) return recSt;
+            begin = end;
+        }
         if (auto dl = lossRb.downloadHost(stepLosses.data(), stepLosses.size() * sizeof(float)); !dl.ok()) return dl;
 
         double epLoss = 0.0;

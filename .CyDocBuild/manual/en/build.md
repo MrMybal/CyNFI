@@ -4,7 +4,7 @@ title: Build and integrate
 description: Configure CPU or Vulkan and select the CMake targets.
 section: Getting started
 order: 1
-revision: 2
+revision: 3
 parent: overview
 ---
 
@@ -36,7 +36,7 @@ ctest --preset cpu-release
 cmake --preset vk-release -DCYNNL_DIR=../CyNNL
 cmake --build --preset vk-release --parallel
 ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation
-./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi
+./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --width 256 --height 144 --scales 1,2,4 --seqs 12 --val-seqs 1 --epochs 180 --lr 0.002 --out build/model.cynfi
 ```
 
 The runtime needs Vulkan 1.3 and the features used by the selected backend. CyNNL resolves Slang and Vulkan dependencies. `--validation` also needs the Khronos validation layer. Build-only hosted CI cannot establish runtime GPU compatibility.

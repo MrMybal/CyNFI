@@ -3,6 +3,8 @@
 
 #include "cynfi/core/optical_flow.hpp"
 
+#include "cynfi/core/scene_cut.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -66,6 +68,48 @@ inline std::array<float, 9> loadPatch3x3(std::span<const float> src, uint32_t w,
     return p;
 }
 
+// 8x8 texels around a displaced 3x3 patch, resampled at its subpixel offset: the 7x7 bilinear samples
+// cover every candidate of a [-2, 2]^2 integer search, which then needs 64 reads instead of 864.
+inline std::array<float, 49> loadWindow7x7(std::span<const float> img, uint32_t w, uint32_t h,
+                                           float cx, float cy) noexcept {
+    const int32_t bx = static_cast<int32_t>(std::floor(cx));
+    const int32_t by = static_cast<int32_t>(std::floor(cy));
+    const float fx = cx - static_cast<float>(bx);
+    const float fy = cy - static_cast<float>(by);
+    std::array<float, 49> win{};
+    std::array<float, 7> prevRow{};
+    std::array<size_t, 8> col{};
+    for (int32_t i = 0; i < 8; ++i) {
+        col[static_cast<size_t>(i)] = static_cast<size_t>(std::clamp(bx - 3 + i, 0, static_cast<int32_t>(w - 1u)));
+    }
+    for (int32_t j = 0; j < 8; ++j) {
+        const float* row = img.data() + static_cast<size_t>(std::clamp(by - 3 + j, 0, static_cast<int32_t>(h - 1u))) * w;
+        for (size_t i = 0; i < 7u; ++i) {
+            const float r = (1.0f - fx) * row[col[i]] + fx * row[col[i + 1u]];
+            if (j > 0) {
+                win[static_cast<size_t>(j - 1) * 7u + i] = (1.0f - fy) * prevRow[i] + fy * r;
+            }
+            prevRow[i] = r;
+        }
+    }
+    return win;
+}
+
+// SAD of the candidate at integer offset (ox, oy) from the window center, |ox|, |oy| <= 2.
+inline float windowSad3x3(const std::array<float, 9>& srcPatch, const std::array<float, 49>& win,
+                          int32_t ox, int32_t oy, float sadScale) noexcept {
+    const float* v = win.data() + (oy + 2) * 7 + (ox + 2);
+    float sad = 0.0f;
+    for (size_t j = 0; j < 3u; ++j) {
+        for (size_t i = 0; i < 3u; ++i) {
+            sad += std::fabs(srcPatch[j * 3u + i] - v[j * 7u + i]);
+        }
+    }
+    return sad * (1.0f / 9.0f) * sadScale;
+}
+
+// sadScale = exposure scale of the frame pair: the regularization weights and thresholds the SAD is
+// compared with are tuned at kExposureRefLuma.
 inline float patchSad3x3(const std::array<float, 9>& srcPatch,
                          std::span<const float> dst,
                          uint32_t w,
@@ -73,7 +117,8 @@ inline float patchSad3x3(const std::array<float, 9>& srcPatch,
                          int32_t x,
                          int32_t y,
                          float dx,
-                         float dy) noexcept {
+                         float dy,
+                         float sadScale) noexcept {
     float sad = 0.0f;
     for (int32_t oy = -1; oy <= 1; ++oy) {
         const float ty = static_cast<float>(y + oy) + dy;
@@ -83,7 +128,7 @@ inline float patchSad3x3(const std::array<float, 9>& srcPatch,
             sad += std::fabs(srcPatch[static_cast<size_t>((oy + 1) * 3 + (ox + 1))] - b);
         }
     }
-    return sad * (1.0f / 9.0f);
+    return sad * (1.0f / 9.0f) * sadScale;
 }
 
 inline Float3 fullRgbAt(std::span<const Float4> img, uint32_t w, uint32_t h, int32_t x, int32_t y) noexcept {
@@ -126,7 +171,8 @@ inline float fullPatchSadCross5(std::span<const Float4> src,
                                 int32_t x,
                                 int32_t y,
                                 float dx,
-                                float dy) noexcept {
+                                float dy,
+                                float sadScale) noexcept {
     static constexpr int32_t kOx[5] = {0, -1, 1, 0, 0};
     static constexpr int32_t kOy[5] = {0, 0, 0, -1, 1};
     float sad = 0.0f;
@@ -137,7 +183,7 @@ inline float fullPatchSadCross5(std::span<const Float4> src,
                                          static_cast<float>(y + kOy[i]) + dy);
         sad += (std::fabs(a.x - b.x) + std::fabs(a.y - b.y) + std::fabs(a.z - b.z)) * (1.0f / 3.0f);
     }
-    return sad * 0.2f;
+    return sad * 0.2f * sadScale;
 }
 
 inline float fullCenterRgbDiff(std::span<const Float4> src,
@@ -147,10 +193,11 @@ inline float fullCenterRgbDiff(std::span<const Float4> src,
                                int32_t x,
                                int32_t y,
                                float dx,
-                               float dy) noexcept {
+                               float dy,
+                               float sadScale) noexcept {
     const Float3 a = fullRgbAt(src, w, h, x, y);
     const Float3 b = fullRgbBilinear(dst, w, h, static_cast<float>(x) + dx, static_cast<float>(y) + dy);
-    return (std::fabs(a.x - b.x) + std::fabs(a.y - b.y) + std::fabs(a.z - b.z)) * (1.0f / 3.0f);
+    return (std::fabs(a.x - b.x) + std::fabs(a.y - b.y) + std::fabs(a.z - b.z)) * (1.0f / 3.0f) * sadScale;
 }
 
 inline float sampleDepthNearest(std::span<const float> depth, uint32_t w, uint32_t h, float x, float y) noexcept {
@@ -175,6 +222,7 @@ void refineFlowLevel(std::span<const float> srcLuma,
                      int32_t searchRadius,
                      float smoothnessWeight,
                      float maxFlowLevel,
+                     float sadScale,
                      std::vector<Float2>& outFlow) {
     outFlow.resize(static_cast<size_t>(w) * h);
     const bool hasPrev = !prevFlow.empty() && prevW > 0u && prevH > 0u;
@@ -214,25 +262,33 @@ void refineFlowLevel(std::span<const float> srcLuma,
                     const float reg = smoothnessWeight * std::sqrt(dx * dx + dy * dy);
                     const float cost = patchSad3x3(srcPatch, dstLuma, w, h,
                                                    static_cast<int32_t>(x), static_cast<int32_t>(y),
-                                                   dx, dy) + reg;
+                                                   dx, dy, sadScale) + reg;
                     if (cost < bestCenterCost) {
                         bestCenterCost = cost;
                         bestCenter = {dx, dy};
                     }
                 }
 
-                // Local integer offset search around bestCenter
+                // Integer search around the best center. Candidates longer than maxFlowLevel are skipped.
                 Float2 best = bestCenter;
                 float bestCost = bestCenterCost;
+                const bool useWindow = (searchRadius == 2);
+                const std::array<float, 49> win = useWindow
+                    ? loadWindow7x7(dstLuma, w, h, static_cast<float>(x) + bestCenter.x,
+                                    static_cast<float>(y) + bestCenter.y)
+                    : std::array<float, 49>{};
                 for (int32_t oy = -searchRadius; oy <= searchRadius; ++oy) {
                     for (int32_t ox = -searchRadius; ox <= searchRadius; ++ox) {
                         if (ox == 0 && oy == 0) continue;
-                        const float dx = std::clamp(bestCenter.x + static_cast<float>(ox), -maxFlowLevel, maxFlowLevel);
-                        const float dy = std::clamp(bestCenter.y + static_cast<float>(oy), -maxFlowLevel, maxFlowLevel);
+                        const float dx = bestCenter.x + static_cast<float>(ox);
+                        const float dy = bestCenter.y + static_cast<float>(oy);
+                        if (std::fabs(dx) > maxFlowLevel || std::fabs(dy) > maxFlowLevel) continue;
                         const float reg = smoothnessWeight * std::sqrt(dx * dx + dy * dy);
-                        const float cost = patchSad3x3(srcPatch, dstLuma, w, h,
-                                                       static_cast<int32_t>(x), static_cast<int32_t>(y),
-                                                       dx, dy) + reg;
+                        const float sad = useWindow
+                            ? windowSad3x3(srcPatch, win, ox, oy, sadScale)
+                            : patchSad3x3(srcPatch, dstLuma, w, h, static_cast<int32_t>(x),
+                                          static_cast<int32_t>(y), dx, dy, sadScale);
+                        const float cost = sad + reg;
                         if (cost < bestCost) {
                             bestCost = cost;
                             best = {dx, dy};
@@ -247,11 +303,11 @@ void refineFlowLevel(std::span<const float> srcLuma,
                 const Float2 c = best;
                 const int32_t ix = static_cast<int32_t>(x);
                 const int32_t iy = static_cast<int32_t>(y);
-                const float cMid = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x, c.y);
-                const float cLm = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x - 0.5f, c.y);
-                const float cLp = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x + 0.5f, c.y);
-                const float cUm = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x, c.y - 0.5f);
-                const float cUp = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x, c.y + 0.5f);
+                const float cMid = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x, c.y, sadScale);
+                const float cLm = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x - 0.5f, c.y, sadScale);
+                const float cLp = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x + 0.5f, c.y, sadScale);
+                const float cUm = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x, c.y - 0.5f, sadScale);
+                const float cUp = patchSad3x3(srcPatch, dstLuma, w, h, ix, iy, c.x, c.y + 0.5f, sadScale);
                 const float denX = cLm - 2.0f * cMid + cLp;
                 if (denX > 1e-5f) {
                     const float offX = std::clamp(0.25f * (cLm - cLp) / denX, -0.5f, 0.5f);
@@ -317,29 +373,34 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
     std::vector<Float2>& f10_8 = sc.f10_8;
     std::vector<Float2>& f10_4 = sc.f10_4;
 
-    const bool runPhoto = cfg.enablePhotometricRefinement || (!hasMv01 || !hasMv10);
+    // Exposure of the pair: SADs are scaled to the level the thresholds are tuned at.
+    const float sadScale = computeExposureScale(pyr0, pyr1);
+    outFlow.exposureScale = sadScale;
+
+    const bool refineMv = refinesEngineMotionVectors(cfg, hasMv01, hasMv10);
+    const bool runPhoto = refineMv || !hasMv01 || !hasMv10;
     if (runPhoto) {
         // Coarse-to-fine F_{0->1}
         refineFlowLevel(pyr0.luma16, pyr1.luma16, pyr0.w16, pyr0.h16,
                         {}, 0, 0, mv01, W, H, 16.0f, hasMv01,
-                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 16.0f, f01_16);
+                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 16.0f, sadScale, f01_16);
         refineFlowLevel(pyr0.luma8, pyr1.luma8, pyr0.w8, pyr0.h8,
                         f01_16, pyr0.w16, pyr0.h16, mv01, W, H, 8.0f, hasMv01,
-                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 8.0f, f01_8);
+                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 8.0f, sadScale, f01_8);
         refineFlowLevel(pyr0.luma4, pyr1.luma4, pyr0.w4, pyr0.h4,
                         f01_8, pyr0.w8, pyr0.h8, mv01, W, H, 4.0f, hasMv01,
-                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 4.0f, f01_4);
+                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 4.0f, sadScale, f01_4);
 
         // Coarse-to-fine F_{1->0}
         refineFlowLevel(pyr1.luma16, pyr0.luma16, pyr1.w16, pyr1.h16,
                         {}, 0, 0, mv10, W, H, 16.0f, hasMv10,
-                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 16.0f, f10_16);
+                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 16.0f, sadScale, f10_16);
         refineFlowLevel(pyr1.luma8, pyr0.luma8, pyr1.w8, pyr1.h8,
                         f10_16, pyr1.w16, pyr1.h16, mv10, W, H, 8.0f, hasMv10,
-                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 8.0f, f10_8);
+                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 8.0f, sadScale, f10_8);
         refineFlowLevel(pyr1.luma4, pyr0.luma4, pyr1.w4, pyr1.h4,
                         f10_8, pyr1.w8, pyr1.h8, mv10, W, H, 4.0f, hasMv10,
-                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 4.0f, f10_4);
+                        cfg.searchRadiusCoarse, cfg.smoothnessWeight, cfg.maxFlowPx / 4.0f, sadScale, f10_4);
     }
 
     const bool hasDepth = (inputs.depth0.size() >= N && inputs.depth1.size() >= N);
@@ -372,7 +433,7 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
             const float dgy = dy - gmvCand.y;
             const float reg = 0.003f * std::sqrt(dgx * dgx + dgy * dgy);
             return fullPatchSadCross5(srcCol, dstCol, W, H,
-                                      static_cast<int32_t>(x), static_cast<int32_t>(y), dx, dy) + reg;
+                                      static_cast<int32_t>(x), static_cast<int32_t>(y), dx, dy, sadScale) + reg;
         };
 
         Float2 best = pyrCand;
@@ -414,14 +475,14 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
                 const float x4 = (static_cast<float>(x) + 0.5f) * 0.25f - 0.5f;
 
                 // F0 -> F1
-                if (hasMv01 && cfg.enablePhotometricRefinement) {
+                if (hasMv01 && refineMv) {
                     const Float2 gmv = mv01[idx];
                     float alpha = 0.0f;
                     Float2 photo01 = gmv;
                     // 1-tap RGB early-out skips 90%+ of solid geometry immediately!
                     const float cDiff = fullCenterRgbDiff(inputs.color0, inputs.color1, W, H,
                                                           static_cast<int32_t>(x), static_cast<int32_t>(y),
-                                                          gmv.x, gmv.y);
+                                                          gmv.x, gmv.y, sadScale);
                     if (cDiff > cfg.photoMargin * 0.7f) {
                         const float z0 = hasDepth ? inputs.depth0[idx] : 0.5f;
                         bool sameSurfaceVisible = true;
@@ -436,7 +497,7 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
                         if (sameSurfaceVisible) {
                             const float sadGeom = fullPatchSadCross5(inputs.color0, inputs.color1, W, H,
                                                                      static_cast<int32_t>(x), static_cast<int32_t>(y),
-                                                                     gmv.x, gmv.y);
+                                                                     gmv.x, gmv.y, sadScale);
                             if (sadGeom > cfg.photoMargin) {
                                 Float2 pyr01{0.0f, 0.0f};
                                 if (runPhoto) {
@@ -473,13 +534,13 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
                 }
 
                 // F1 -> F0
-                if (hasMv10 && cfg.enablePhotometricRefinement) {
+                if (hasMv10 && refineMv) {
                     const Float2 gmv = mv10[idx];
                     float alpha = 0.0f;
                     Float2 photo10 = gmv;
                     const float cDiff = fullCenterRgbDiff(inputs.color1, inputs.color0, W, H,
                                                           static_cast<int32_t>(x), static_cast<int32_t>(y),
-                                                          gmv.x, gmv.y);
+                                                          gmv.x, gmv.y, sadScale);
                     if (cDiff > cfg.photoMargin * 0.7f) {
                         const float z1 = hasDepth ? inputs.depth1[idx] : 0.5f;
                         bool sameSurfaceVisible = true;
@@ -494,7 +555,7 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
                         if (sameSurfaceVisible) {
                             const float sadGeom = fullPatchSadCross5(inputs.color1, inputs.color0, W, H,
                                                                      static_cast<int32_t>(x), static_cast<int32_t>(y),
-                                                                     gmv.x, gmv.y);
+                                                                     gmv.x, gmv.y, sadScale);
                             if (sadGeom > cfg.photoMargin) {
                                 Float2 pyr10{0.0f, 0.0f};
                                 if (runPhoto) {
@@ -535,7 +596,7 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
 
     // Bidirectional consistency gate for photometric overrides:
     // If a photometric override is not forward-backward consistent, fall back smoothly to geometric MV!
-    if (hasMv01 && hasMv10 && cfg.enablePhotometricRefinement) {
+    if (hasMv01 && hasMv10 && refineMv) {
         std::vector<Float2>& gated01 = sc.gated01;
         std::vector<Float2>& gated10 = sc.gated10;
         gated01 = outFlow.flow0To1;

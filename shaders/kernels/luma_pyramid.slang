@@ -106,6 +106,7 @@ groupshared float sSumRaw[64];
 groupshared float sSumWarp[64];
 groupshared uint  sDivCnt[64];
 groupshared float sMaxMag[64];
+groupshared float2 sExposure[64];
 
 float sampleLuma16Bilinear(StructuredBuffer<float> img, uint w, uint h, float fx, float fy) {
     float cx = clamp(fx, 0.0, float(w - 1u));
@@ -135,6 +136,7 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
     float sumWarp = 0.0;
     uint  divCnt = 0u;
     float maxMag = 0.0;
+    float2 exposure = float2(0.0, 0.0);
 
     for (uint idx = lane; idx < total; idx += 64u) {
         uint y = idx / pcCut.w16;
@@ -145,6 +147,7 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
         sumY0 += y0;
         sumY1 += y1;
         sumRaw += abs(y0 - y1);
+        exposure += cynfiExposureTerm(y0) + cynfiExposureTerm(y1);
 
         float2 mv = float2(0.0, 0.0);
         uint fx = min(x * 16u + 8u, pcCut.fullW - 1u);
@@ -182,6 +185,7 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
     sSumWarp[lane] = sumWarp;
     sDivCnt[lane]  = divCnt;
     sMaxMag[lane]  = maxMag;
+    sExposure[lane] = exposure;
     GroupMemoryBarrierWithGroupSync();
 
     for (uint stride = 32u; stride > 0u; stride >>= 1u) {
@@ -192,6 +196,7 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
             sSumWarp[lane] += sSumWarp[lane + stride];
             sDivCnt[lane]  += sDivCnt[lane + stride];
             sMaxMag[lane]   = max(sMaxMag[lane], sMaxMag[lane + stride]);
+            sExposure[lane] += sExposure[lane + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -206,9 +211,12 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
         res.warpedLumaSad = sSumWarp[0] * invN;
         res.mvDivergence  = float(sDivCnt[0]) * invN;
         res.maxFlowMagPx  = sMaxMag[0];
-        bool cut = (res.meanLumaDiff > pcCut.meanLumaDiffThresh) ||
-                   (res.warpedLumaSad > pcCut.warpedLumaSadThresh) ||
-                   (res.rawLumaSad > pcCut.rawLumaSadThresh && res.mvDivergence > pcCut.mvDivergenceThresh);
+        res.exposureScale = cynfiExposureScale(sExposure[0]);
+        // The luma statistics are reported as measured; the thresholds apply at the reference exposure.
+        float e = res.exposureScale;
+        bool cut = (res.meanLumaDiff * e > pcCut.meanLumaDiffThresh) ||
+                   (res.warpedLumaSad * e > pcCut.warpedLumaSadThresh) ||
+                   (res.rawLumaSad * e > pcCut.rawLumaSadThresh && res.mvDivergence > pcCut.mvDivergenceThresh);
         res.isSceneCut = cut ? 1u : 0u;
         gCutOut[0] = res;
     }

@@ -11,6 +11,8 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -26,6 +28,7 @@ void printUsage() {
         << "  --val-seqs <N>              Held-out validation sequences, 0 = none (default: 2)\n"
         << "  --width   <W>               Training frame width (default: 256)\n"
         << "  --height  <H>               Training frame height (default: 144)\n"
+        << "  --scales  <a,b,...>         Resolution scales, sequence s uses scale s % n (default: 1)\n"
         << "  --lr      <F>               Adam learning rate (default: 0.004)\n"
         << "  --device  <I>               Vulkan GPU index (default: -1 auto)\n"
         << "  --out     <path.cynfi>      Output .cynfi file (default: cynfi_model.cynfi)\n";
@@ -47,6 +50,20 @@ std::optional<float> parsePositiveFloat(const std::string& v) {
     const auto [p, ec] = std::from_chars(v.data(), end, out);
     if (ec != std::errc{} || p != end || !std::isfinite(out) || !(out > 0.0f)) return std::nullopt;
     return out;
+}
+
+// Comma separated list of positive numbers ("1,2,4").
+std::optional<std::vector<float>> parseScales(const std::string& v) {
+    std::vector<float> out;
+    size_t begin = 0;
+    while (true) {
+        const size_t comma = v.find(',', begin);
+        const auto s = parsePositiveFloat(v.substr(begin, comma == std::string::npos ? std::string::npos : comma - begin));
+        if (!s) return std::nullopt;
+        out.push_back(*s);
+        if (comma == std::string::npos) return out;
+        begin = comma + 1u;
+    }
 }
 
 } // namespace
@@ -111,6 +128,14 @@ int main(int argc, char** argv) {
                 return 1;
             }
             cfg.numValidationSequences = *n;
+        } else if (arg == "--scales") {
+            const std::string v = needVal("--scales");
+            auto scales = parseScales(v);
+            if (!scales) {
+                std::cerr << "Invalid value for --scales: '" << v << "' (comma separated numbers > 0, e.g. 1,2,4)\n";
+                return 1;
+            }
+            cfg.resolutionScales = std::move(*scales);
         } else if (arg == "--lr") {
             const std::string v = needVal("--lr");
             const auto lr = parsePositiveFloat(v);
@@ -144,8 +169,12 @@ int main(int argc, char** argv) {
         cfg.mode = m;
         std::cout << "=== Training CyNFI (" << cynfi::modeName(m)
                   << ", preset=" << cynfi::presetName(cfg.preset)
-                  << ", " << cfg.trainWidth << "x" << cfg.trainHeight
-                  << ", epochs=" << cfg.epochs << ") ===\n";
+                  << ", ";
+        for (size_t i = 0; i < cfg.resolutionScales.size(); ++i) {
+            const auto size = cynfi::scaledTrainFrameSize(cfg, cfg.resolutionScales[i]);
+            std::cout << (i ? " + " : "") << size.width << "x" << size.height;
+        }
+        std::cout << ", epochs=" << cfg.epochs << ") ===\n";
         auto res = cynfi::trainNfiModel(cfg);
         if (!res.ok()) {
             std::cerr << "Training failed: " << res.status().message << "\n";

@@ -4,6 +4,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
+#include "cynfi/core/neural_blend.hpp"
 #include "cynfi/core/session.hpp"
 #include "cynfi/core/synthetic_scene.hpp"
 #include "cynfi/train/trainer.hpp"
@@ -456,6 +457,287 @@ TEST_CASE("Vulkan CPU vs GPU strict parity: HybridFlow, WarpZ, Inline FP16/DP4a/
     checkNoValidationErrors(dev);
 }
 
+namespace {
+
+// CPU / GPU comparison of whole frames: the same inputs through both sessions.
+struct ParityCase {
+    const char* name;
+    float exposure;      // factor applied to both input colours
+    cynfi::GenerationMode mode;
+    float fraction;
+    bool  prevMv;        // extrapolation acceleration
+    bool  engineData;    // motion vectors + depth
+    int32_t radius;      // OpticalFlowConfig::searchRadiusCoarse
+    bool  refineMv;      // OpticalFlowConfig::refineEngineMotionVectors
+};
+
+std::vector<cynfi::Float4> scaledColors(std::span<const cynfi::Float4> in, float k) {
+    std::vector<cynfi::Float4> out(in.begin(), in.end());
+    for (auto& c : out) {
+        c.r *= k;
+        c.g *= k;
+        c.b *= k;
+    }
+    return out;
+}
+
+double meanAbsFlowDiff(std::span<const cynfi::Float2> a, std::span<const cynfi::Float2> b) {
+    double s = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        s += static_cast<double>(std::fabs(a[i].x - b[i].x)) + static_cast<double>(std::fabs(a[i].y - b[i].y));
+    }
+    return s / (2.0 * static_cast<double>(a.size()));
+}
+
+} // namespace
+
+TEST_CASE("Vulkan CPU vs GPU parity: exposure, extrapolation, search radius, kept engine vectors") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+    const auto& caps = dev.ctx.capabilities();
+
+    cynfi::SyntheticSceneConfig sc{};
+    sc.width = 128;
+    sc.height = 72;
+    sc.includeHud = false;
+    const uint32_t W = sc.width, H = sc.height, N = W * H;
+    const auto f0 = cynfi::renderSyntheticScene3D(0.5f, sc);
+    const auto f1 = cynfi::renderSyntheticScene3D(1.5f, sc);
+
+    auto netRes = cynnl::CpuNetwork::create(cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 321));
+    REQUIRE(netRes.ok());
+    const auto& net = netRes.value();
+
+    cynfi::vk::VkNfiSessionCreateInfo vkInfo{};
+    vkInfo.shaderSource = dev.nfiSource();
+    vkInfo.width = W;
+    vkInfo.height = H;
+    vkInfo.backend = cynfi::Backend::Analytical;
+    auto vkSessRes = cynfi::vk::VkNfiSession::create(dev.ctx, vkInfo);
+    REQUIRE(vkSessRes.ok());
+    auto& vkSess = vkSessRes.value();
+    for (auto slot : {cynfi::vk::NfiNetworkSlot::Interp, cynfi::vk::NfiNetworkSlot::Extrap}) {
+        REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess, slot, net).ok());
+    }
+
+    auto bDep0 = uploadVecToGpu<float>(dev, f0.depth);            REQUIRE(bDep0.ok());
+    auto bDep1 = uploadVecToGpu<float>(dev, f1.depth);            REQUIRE(bDep1.ok());
+    auto bMv01 = uploadVecToGpu<cynfi::Float2>(dev, f0.mvToNext); REQUIRE(bMv01.ok());
+    auto bMv10 = uploadVecToGpu<cynfi::Float2>(dev, f1.mvToPrev); REQUIRE(bMv10.ok());
+    auto bPrev = uploadVecToGpu<cynfi::Float2>(dev, f0.mvToPrev); REQUIRE(bPrev.ok());
+    auto bOutRes = cynfi::vk::GpuBuffer::create(dev.ctx, N * sizeof(cynfi::Float4),
+                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    REQUIRE(bOutRes.ok());
+    auto& bOut = bOutRes.value();
+
+    constexpr auto kInterp = cynfi::GenerationMode::Interpolation;
+    constexpr auto kExtrap = cynfi::GenerationMode::Extrapolation;
+    const std::vector<ParityCase> cases = {
+        {"interp, exposure x0.05",        0.05f, kInterp, 0.5f,  false, true,  2, true},
+        {"interp, exposure x20",          20.0f, kInterp, 0.25f, false, true,  2, true},
+        {"interp, search radius 1",       1.0f,  kInterp, 0.5f,  false, true,  1, true},
+        {"interp, search radius 3",       1.0f,  kInterp, 0.5f,  false, true,  3, true},
+        {"interp, engine vectors kept",   1.0f,  kInterp, 0.75f, false, true,  2, false},
+        {"interp, colour only",           1.0f,  kInterp, 0.5f,  false, false, 2, true},
+        {"extrap",                        1.0f,  kExtrap, 0.5f,  false, true,  2, true},
+        {"extrap, acceleration, x4",      4.0f,  kExtrap, 0.75f, true,  true,  2, true},
+        {"extrap, colour only",           1.0f,  kExtrap, 0.25f, false, false, 2, true},
+    };
+    const std::vector<cynfi::Backend> backends = {cynfi::Backend::Analytical, cynfi::Backend::GpuFp16,
+                                                  cynfi::Backend::GpuCoopMat, cynfi::Backend::GpuCoopVec};
+    const auto inlineCompat = cynnl::vk::queryInlineCompatibility(net.config(), caps);
+
+    for (const auto& c : cases) {
+        CAPTURE(c.name);
+        const auto col0 = scaledColors(f0.color, c.exposure);
+        const auto col1 = scaledColors(f1.color, c.exposure);
+
+        cynfi::NfiPipelineConfig cfg{};
+        cfg.opticalFlow.searchRadiusCoarse = c.radius;
+        cfg.opticalFlow.refineEngineMotionVectors = c.refineMv;
+        cfg.warp.extrapMaxSafeFlowPx = 1000.0f; // the guardrail would replace the frame by I1
+
+        cynfi::CpuFrameInputs cpuIn{};
+        cpuIn.width = W;
+        cpuIn.height = H;
+        cpuIn.color0 = col0;
+        cpuIn.color1 = col1;
+        if (c.engineData) {
+            cpuIn.depth0 = f0.depth;
+            cpuIn.depth1 = f1.depth;
+            cpuIn.mv0To1 = f0.mvToNext;
+            cpuIn.mv1To0 = f1.mvToPrev;
+        }
+        if (c.prevMv) cpuIn.mvPrev1To0 = f0.mvToPrev;
+
+        cynfi::CpuNfiSessionCreateInfo cpuInfo{};
+        cpuInfo.backend = cynfi::Backend::Analytical;
+        cpuInfo.config = cfg;
+        auto cpuSessRes = cynfi::CpuNfiSession::create(cpuInfo);
+        REQUIRE(cpuSessRes.ok());
+        auto& cpuSess = cpuSessRes.value();
+        std::vector<cynfi::Float4> cpuAna(N), cpuNeural(N);
+        REQUIRE(cpuSess.generateFrame(cpuIn, {c.mode, c.fraction}, cpuAna).ok());
+        cynfi::runNeuralBlendCpu(cpuSess.lastWarp(), c.fraction, c.mode, cfg.warp, net, true,
+                                 cynnl::CpuPrecisionMode::Fp32, cpuNeural);
+
+        auto bCol0 = uploadVecToGpu<cynfi::Float4>(dev, col0); REQUIRE(bCol0.ok());
+        auto bCol1 = uploadVecToGpu<cynfi::Float4>(dev, col1); REQUIRE(bCol1.ok());
+        cynfi::vk::VkFrameInputs vkIn{};
+        vkIn.color0 = bCol0.value().slice();
+        vkIn.color1 = bCol1.value().slice();
+        if (c.engineData) {
+            vkIn.depth0 = bDep0.value().slice();
+            vkIn.depth1 = bDep1.value().slice();
+            vkIn.mv0To1 = bMv01.value().slice();
+            vkIn.mv1To0 = bMv10.value().slice();
+        }
+        if (c.prevMv) vkIn.mvPrev1To0 = bPrev.value().slice();
+        REQUIRE(vkSess.setPipelineConfig(cfg).ok());
+
+        for (auto b : backends) {
+            if (b == cynfi::Backend::GpuCoopMat && !(caps.canUseCoopMat16x16x16 && caps.coopMatSupportsFp16Accum)) continue;
+            if (b == cynfi::Backend::GpuCoopVec && !inlineCompat.coopVec.supported) continue;
+            REQUIRE(vkSess.setBackend(b).ok());
+            REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+                CHECK(vkSess.recordGenerateFrame(cmd, vkIn, {c.mode, c.fraction}, bOut.slice()).ok());
+            }).ok());
+            auto out = downloadVecFromGpu<cynfi::Float4>(dev, bOut.slice(), N);
+            REQUIRE(out.ok());
+            const auto& ref = (b == cynfi::Backend::Analytical) ? cpuAna : cpuNeural;
+            const double d = meanAbsColorDiff(out.value(), ref) / static_cast<double>(c.exposure);
+            std::cout << "  Parity [" << c.name << "] " << cynfi::backendName(b) << ": meanAbsDiff=" << d << "\n";
+            CHECK(d < 2e-3);
+        }
+
+        // Intermediate results: statistics, flow and the channels the warp packs for the blend.
+        auto stats = cynfi::vk::readSceneCutStatsSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess);
+        REQUIRE(stats.ok());
+        CHECK(stats.value().exposureScale == doctest::Approx(cpuSess.lastFlow().exposureScale).epsilon(1e-3));
+        CHECK_FALSE(stats.value().isSceneCut);
+        auto gpuF01 = downloadVecFromGpu<cynfi::Float2>(dev, vkSess.lastFlow0To1Buffer(), N);
+        auto gpuF10 = downloadVecFromGpu<cynfi::Float2>(dev, vkSess.lastFlow1To0Buffer(), N);
+        REQUIRE(gpuF01.ok());
+        REQUIRE(gpuF10.ok());
+        const double flowDiff = std::max(meanAbsFlowDiff(gpuF01.value(), cpuSess.lastFlow().flow0To1),
+                                         meanAbsFlowDiff(gpuF10.value(), cpuSess.lastFlow().flow1To0));
+        std::cout << "  Parity [" << c.name << "] flow: meanAbsDiff=" << flowDiff << " px\n";
+        CHECK(flowDiff < (c.engineData ? 5e-3 : 2e-2));
+        if (!c.refineMv) {
+            CHECK(meanAbsFlowDiff(gpuF01.value(), f0.mvToNext) == 0.0);
+            CHECK(meanAbsFlowDiff(gpuF10.value(), f1.mvToPrev) == 0.0);
+        }
+
+        auto w0 = downloadVecFromGpu<cynfi::Float4>(dev, vkSess.lastWarp0Buffer(), N);
+        auto w1 = downloadVecFromGpu<cynfi::Float4>(dev, vkSess.lastWarp1Buffer(), N);
+        auto aux = downloadVecFromGpu<cynfi::WarpAuxPixel>(dev, vkSess.lastWarpAuxBuffer(), N);
+        REQUIRE(w0.ok());
+        REQUIRE(w1.ok());
+        REQUIRE(aux.ok());
+        uint32_t badPacked = 0;
+        for (uint32_t i = 0; i < N; ++i) {
+            const auto& a = aux.value()[i];
+            const bool v0 = a.valid0 > 0.5f, v1 = a.valid1 > 0.5f;
+            const float vis = w0.value()[i].a, depth = w1.value()[i].a;
+            bool ok = vis >= 0.0f && vis <= 1.0f && ((depth >= 0.0f) == (v0 || v1));
+            if (v0 && !v1) ok = ok && vis == 0.0f && depth == a.depth0;
+            if (v1 && !v0) ok = ok && vis == 1.0f && depth == a.depth1;
+            if (v0 && v1) ok = ok && (depth == a.depth0 || depth == a.depth1);
+            badPacked += ok ? 0u : 1u;
+        }
+        CHECK(badPacked == 0u);
+    }
+    checkNoValidationErrors(dev);
+}
+
+TEST_CASE("Vulkan blend backends match the CPU for every preset and hidden width") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+    const auto& caps = dev.ctx.capabilities();
+
+    cynfi::SyntheticSceneConfig sc{};
+    sc.width = 64;
+    sc.height = 48;
+    sc.includeHud = false;
+    const uint32_t W = sc.width, H = sc.height, N = W * H;
+    const auto f0 = cynfi::renderSyntheticScene3D(0.5f, sc);
+    const auto f1 = cynfi::renderSyntheticScene3D(1.5f, sc);
+    cynfi::CpuFrameInputs cpuIn{};
+    cpuIn.width = W;
+    cpuIn.height = H;
+    cpuIn.color0 = f0.color;
+    cpuIn.color1 = f1.color;
+    cynfi::CpuNfiSessionCreateInfo cpuInfo{};
+    cpuInfo.backend = cynfi::Backend::Analytical;
+    auto cpuSess = cynfi::CpuNfiSession::create(cpuInfo);
+    REQUIRE(cpuSess.ok());
+    std::vector<cynfi::Float4> ref(N);
+    REQUIRE(cpuSess.value().generateFrame(cpuIn, {cynfi::GenerationMode::Interpolation, 0.5f}, ref).ok());
+
+    auto bCol0 = uploadVecToGpu<cynfi::Float4>(dev, f0.color); REQUIRE(bCol0.ok());
+    auto bCol1 = uploadVecToGpu<cynfi::Float4>(dev, f1.color); REQUIRE(bCol1.ok());
+    auto bOut = cynfi::vk::GpuBuffer::create(dev.ctx, N * sizeof(cynfi::Float4),
+                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    REQUIRE(bOut.ok());
+    cynfi::vk::VkFrameInputs vkIn{};
+    vkIn.color0 = bCol0.value().slice();
+    vkIn.color1 = bCol1.value().slice();
+
+    struct Net { const char* name; cynnl::NetworkConfig cfg; };
+    std::vector<Net> nets;
+    nets.push_back({"Tiny 2x16", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Tiny, 11)});
+    nets.push_back({"Ultra 3x64", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Ultra, 12)});
+    nets.push_back({"2x128", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 13)});
+    nets.back().cfg.mlp.hiddenWidth = 128;
+    nets.push_back({"2x48", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 14)});
+    nets.back().cfg.mlp.hiddenWidth = 48;
+    // Not an identity encoding: the CoopVec kernel, which has no encoder, must not be selected.
+    nets.push_back({"triangle wave 2x32", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 15)});
+    nets.back().cfg.encoding = cynnl::EncodingConfig::makeTriangleWave(cynfi::kNfiFeatureDim, 1u);
+
+    for (const auto& n : nets) {
+        CAPTURE(n.name);
+        auto net = cynnl::CpuNetwork::create(n.cfg);
+        REQUIRE(net.ok());
+        cynfi::runNeuralBlendCpu(cpuSess.value().lastWarp(), 0.5f, cynfi::GenerationMode::Interpolation, {}, net.value(),
+                                 true, cynnl::CpuPrecisionMode::Fp32, ref);
+        cynfi::vk::VkNfiSessionCreateInfo si{};
+        si.shaderSource = dev.nfiSource();
+        si.width = W;
+        si.height = H;
+        auto sess = cynfi::vk::VkNfiSession::create(dev.ctx, si);
+        REQUIRE(sess.ok());
+        REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sess.value(),
+                                             cynfi::vk::NfiNetworkSlot::Interp, net.value()).ok());
+        const bool identity = n.cfg.encoding.type == cynnl::EncodingType::Identity;
+        const bool coopVec = identity && cynnl::vk::queryInlineCompatibility(n.cfg, caps).coopVec.supported;
+        for (auto b : {cynfi::Backend::GpuFp16, cynfi::Backend::GpuCoopVec}) {
+            REQUIRE(sess.value().setBackend(b).ok());
+            if (b == cynfi::Backend::GpuCoopVec) {
+                CHECK((sess.value().activeBackend() == cynfi::Backend::GpuCoopVec) == coopVec);
+                if (!identity && sess.value().activeBackend() == cynfi::Backend::GpuCoopMat) continue;
+            }
+            REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+                CHECK(sess.value().recordGenerateFrame(cmd, vkIn, {cynfi::GenerationMode::Interpolation, 0.5f},
+                                                       bOut.value().slice()).ok());
+            }).ok());
+            auto out = downloadVecFromGpu<cynfi::Float4>(dev, bOut.value().slice(), N);
+            REQUIRE(out.ok());
+            const double d = meanAbsColorDiff(out.value(), ref);
+            std::cout << "  Parity [" << n.name << "] requested " << cynfi::backendName(b) << ", used "
+                      << cynfi::backendName(sess.value().activeBackend()) << ": meanAbsDiff=" << d << "\n";
+            CHECK(d < 2e-3);
+        }
+    }
+    checkNoValidationErrors(dev);
+}
+
 TEST_CASE("Vulkan GPU End-to-End Validation: Interp X2/X3/X4 & Extrap X2/X3/X4 Neural vs Analytical vs Baseline") {
     auto devRes = makeTestDevice();
     INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
@@ -732,6 +1014,73 @@ TEST_CASE("Vulkan session CyNNL 0.3 contract: Status, frames in flight, batched 
     std::cout << "  [Batched GPU train] loss step 1 = " << losses.front() << " -> step " << kSteps
               << " = " << losses.back() << "\n";
     CHECK(losses.back() < losses.front());
+
+    // Samples smaller than the session, with their own exposure scale: loss and gradient of the CPU
+    {
+        cynfi::SyntheticSceneConfig small = sc;
+        small.width = 40;
+        small.height = 30;
+        const uint32_t n = small.width * small.height;
+        const auto s0 = cynfi::renderSyntheticScene3D(0.5f, small);
+        const auto s1 = cynfi::renderSyntheticScene3D(1.5f, small);
+        const auto sGt = cynfi::renderSyntheticScene3D(1.0f, small);
+        cynfi::CpuFrameInputs in{};
+        in.width = small.width;
+        in.height = small.height;
+        in.color0 = s0.color;
+        in.color1 = s1.color;
+        in.mv0To1 = s0.mvToNext;
+        in.mv1To0 = s1.mvToPrev;
+        cynfi::CpuNfiSessionCreateInfo ci{};
+        ci.backend = cynfi::Backend::Analytical;
+        auto cpuSess = cynfi::CpuNfiSession::create(ci);
+        REQUIRE(cpuSess.ok());
+        std::vector<cynfi::Float4> tmp(n);
+        REQUIRE(cpuSess.value().generateFrame(in, {cynfi::GenerationMode::Interpolation, 0.5f}, tmp).ok());
+        cynfi::WarpResult warp = cpuSess.value().lastWarp();
+        warp.exposureScale = 2.5f; // unlike the one the session measured: the option must win
+
+        REQUIRE(cynfi::vk::downloadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sess,
+                                               cynfi::vk::NfiNetworkSlot::Interp, cpuNet).ok());
+        std::vector<cynfi::PixelBlendContext> ctxs(n);
+        std::vector<float> feats(static_cast<size_t>(n) * cynfi::kNfiFeatureDim);
+        std::vector<float> logits(static_cast<size_t>(n) * cynfi::kNfiOutputDim), grad(logits.size());
+        cynfi::extractFrameBlendContexts(warp, 0.5f, cynfi::GenerationMode::Interpolation, {}, lossCfg, ctxs, feats);
+        cpuNet.infer(feats, logits, n, false, cynnl::CpuPrecisionMode::Fp32, 0u);
+        const auto cpuLoss = cynfi::computeNfiOutputGradFromContextsCpu(ctxs, small.width, small.height, logits,
+                                                                        sGt.color, lossCfg, grad);
+
+        auto w0 = uploadVecToGpu<cynfi::Float4>(dev, warp.warp0);       REQUIRE(w0.ok());
+        auto w1 = uploadVecToGpu<cynfi::Float4>(dev, warp.warp1);       REQUIRE(w1.ok());
+        auto ax = uploadVecToGpu<cynfi::WarpAuxPixel>(dev, warp.aux);   REQUIRE(ax.ok());
+        auto g  = uploadVecToGpu<cynfi::Float4>(dev, sGt.color);        REQUIRE(g.ok());
+        const cynfi::vk::NfiTrainStepOptions opt{small.width, small.height, warp.exposureScale};
+        sess.beginFrame(1u);
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            auto step = [&](const cynfi::vk::NfiTrainStepOptions& o) {
+                return sess.recordTrainStepFromWarp(cmd, w0.value().slice(), w1.value().slice(), ax.value().slice(),
+                                                    g.value().slice(), 0.5f, cynfi::GenerationMode::Interpolation,
+                                                    lossCfg, o);
+            };
+            CHECK_FALSE(step({W, H + 1u, 1.0f}).ok()); // more pixels than the session
+            CHECK_FALSE(step({W, H, 1.0f}).ok());      // buffers too small for that size
+            CHECK_FALSE(step({small.width, small.height, NAN}).ok());
+            CHECK(step(opt).ok());
+        }).ok());
+        auto gpuLoss = cynfi::vk::readTrainLossSync(dev.ctx, dev.computeQueue, dev.commandPool, sess);
+        REQUIRE(gpuLoss.ok());
+        auto gpuGrad = downloadVecFromGpu<float>(dev, sess.lastTrainOutputGradBuffer(), grad.size());
+        REQUIRE(gpuGrad.ok());
+        double diff = 0.0, mag = 0.0;
+        for (size_t i = 0; i < grad.size(); ++i) {
+            diff += static_cast<double>(std::fabs(gpuGrad.value()[i] - grad[i]));
+            mag += static_cast<double>(std::fabs(grad[i]));
+        }
+        std::cout << "  [Smaller train sample] cpuLoss=" << cpuLoss.totalLoss << " gpuLoss=" << gpuLoss.value()
+                  << " grad diff / magnitude = " << diff / mag << "\n";
+        CHECK(std::fabs(static_cast<double>(gpuLoss.value()) - cpuLoss.totalLoss) < 5e-3);
+        CHECK(diff < 2e-2 * mag);
+    }
 
     // Weights trained on the GPU still drive the blend (FP16 path is always live)
     REQUIRE(sess.setBackend(cynfi::Backend::GpuFp16).ok());

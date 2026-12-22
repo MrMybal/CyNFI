@@ -36,11 +36,19 @@ public void mainBlendAnalytical(uint3 tid : SV_DispatchThreadID) {
     uint idx = y * pc.width + x;
     if (cynfiBlendSceneCutOrGuardrail(idx)) return;
 
+    // Covered pixels need no neighbour: with one stream missing, the visibility is exactly 0 or 1.
+    float4 w0 = gWarp0[idx];
+    float4 w1 = gWarp1[idx];
+    if (w1.w >= 0.0) {
+        gOutColor[idx] = float4(lerp(w0.xyz, w1.xyz, w0.w), 1.0);
+        return;
+    }
+
     float feat[32];
     CynfiBlendContext ctx;
-    cynfiExtractFeaturesAndContext(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
-                                   pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps, 0.0, 0.0,
-                                   feat, ctx);
+    cynfiExtractFeaturesAndContext<true>(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
+                                         pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps, 0.0, 0.0,
+                                         1.0 /* features unused */, feat, ctx);
     float3 c = lerp(ctx.c0Safe, ctx.c1Safe, ctx.analyticalVis);
     gOutColor[idx] = float4(c, 1.0);
 }

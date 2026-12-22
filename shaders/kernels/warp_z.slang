@@ -7,8 +7,8 @@
 //                           (exact float depth bits, or the quantized FB error without depth)
 //   B. mainWarpSplatIndex : per target, InterlockedMin of the source index among the sources that
 //                           hold A's key (unique winner: no tie is ever left unresolved)
-//   C. mainWarpResolveWin : per target, gather the winner's displacement / depth / FB error
-//   D. mainWarpGather     : bilinear color gather + WarpAuxPixel packing for both streams
+//   C. mainWarpGather     : per target and stream, displacement / depth / FB error of the winner,
+//                           bilinear color gather, WarpAuxPixel packing and analytical visibility
 // Only 32-bit atomics: works on every Vulkan 1.3 device (no shaderBufferInt64Atomics needed).
 
 module warp_z;
@@ -98,7 +98,7 @@ public void mainWarpClear(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 }
 
 // ===========================================================================
-// Passes A, B, C (one stream per dispatch)
+// Passes A, B (one stream per dispatch)
 // ===========================================================================
 struct WarpSplatPC {
     uint  width;
@@ -119,35 +119,37 @@ ConstantBuffer<WarpSplatPC> pcSplat;
 [[vk::binding(2, 0)]] StructuredBuffer<float2>   gPrevMv10;
 [[vk::binding(3, 0)]] StructuredBuffer<float>    gDepth;
 [[vk::binding(4, 0)]] StructuredBuffer<float>    gFbErr;
-[[vk::binding(5, 0)]] StructuredBuffer<float>    gPhotoW;
-[[vk::binding(6, 0)]] RWStructuredBuffer<uint>   gZKey;
-[[vk::binding(7, 0)]] RWStructuredBuffer<uint>   gWinIdx;
-[[vk::binding(8, 0)]] RWStructuredBuffer<float4> gWinDispDepthFb; // xy=disp, z=depth, w=fbErr
-[[vk::binding(9, 0)]] RWStructuredBuffer<float>  gWinPhotoW;
+[[vk::binding(5, 0)]] RWStructuredBuffer<uint>   gZKey;
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint>   gWinIdx;
+
+// Displacement of source pixel (x, y) of one stream to the target time. The splat passes and the
+// gather must agree exactly: all of them call this function.
+float2 warpDisplacement(StructuredBuffer<float2> flow01, StructuredBuffer<float2> flow10,
+                        StructuredBuffer<float2> prevMv10, uint w, uint h, uint x, uint y,
+                        bool stream1, bool isExtrap, bool hasPrevMv, float fraction) {
+    uint idx = y * w + x;
+    if (!stream1) {
+        return flow01[idx] * (isExtrap ? (1.0 + fraction) : fraction);
+    }
+    float2 f10 = flow10[idx];
+    if (!isExtrap) {
+        return f10 * (1.0 - fraction);
+    }
+    float2 v1 = -f10;
+    if (hasPrevMv) {
+        // mvPrev1To0 lives on frame 0's grid: read it where this I1 pixel came from in I0.
+        float2 prevMv = sampleMvBilinear(prevMv10, w, h, float(x) + f10.x, float(y) + f10.y);
+        float2 accel = clamp(v1 + prevMv, -8.0, 8.0);
+        float aTerm = 0.5 * fraction * (fraction + 1.0);
+        return v1 * fraction + accel * aTerm;
+    }
+    return v1 * fraction;
+}
 
 float2 computePixelDisp(uint x, uint y) {
-    uint idx = y * pcSplat.width + x;
-    if (pcSplat.isExtrap == 0u) {
-        if (pcSplat.isStream1 == 0u) {
-            return gFlow01[idx] * pcSplat.fraction;
-        }
-        return gFlow10[idx] * (1.0 - pcSplat.fraction);
-    } else {
-        if (pcSplat.isStream1 == 0u) {
-            return gFlow01[idx] * (1.0 + pcSplat.fraction);
-        }
-        float2 f10 = gFlow10[idx];
-        float2 v1 = -f10;
-        if (pcSplat.hasPrevMv != 0u) {
-            // mvPrev1To0 lives on frame 0's grid: read it where this I1 pixel came from in I0.
-            float2 prevMv = sampleMvBilinear(gPrevMv10, pcSplat.width, pcSplat.height,
-                                             float(x) + f10.x, float(y) + f10.y);
-            float2 accel = clamp(v1 + prevMv, -8.0, 8.0);
-            float aTerm = 0.5 * pcSplat.fraction * (pcSplat.fraction + 1.0);
-            return v1 * pcSplat.fraction + accel * aTerm;
-        }
-        return v1 * pcSplat.fraction;
-    }
+    return warpDisplacement(gFlow01, gFlow10, gPrevMv10, pcSplat.width, pcSplat.height, x, y,
+                            pcSplat.isStream1 != 0u, pcSplat.isExtrap != 0u, pcSplat.hasPrevMv != 0u,
+                            pcSplat.fraction);
 }
 
 uint sourceKey(uint idx) {
@@ -215,32 +217,18 @@ public void mainWarpSplatIndex(uint3 tid : SV_DispatchThreadID) {
     }
 }
 
-// Per target pixel (no scatter): fetch the winner chosen by passes A + B.
-[shader("compute")]
-[numthreads(16, 16, 1)]
-public void mainWarpResolveWin(uint3 tid : SV_DispatchThreadID) {
-    uint x = tid.x;
-    uint y = tid.y;
-    if (x >= pcSplat.width || y >= pcSplat.height) return;
-
-    uint qIdx = y * pcSplat.width + x;
-    uint wi = gWinIdx[qIdx];
-    if (wi == kEmptyKey) return; // gather treats the pixel as a hole
-
-    uint wy = wi / pcSplat.width;
-    uint wx = wi - wy * pcSplat.width;
-    float2 d = computePixelDisp(wx, wy);
-    float z = (pcSplat.hasDepth != 0u) ? sanitizeDepth(gDepth[wi]) : 0.5;
-    gWinDispDepthFb[qIdx] = float4(d.x, d.y, z, gFbErr[wi]);
-    gWinPhotoW[qIdx] = gPhotoW[wi];
-}
-
 // ===========================================================================
-// Pass D: Clean Bilinear Gather + Pack WarpAuxPixel (both streams at once!)
+// Pass C: winner fetch + clean bilinear gather + WarpAuxPixel packing (both streams at once)
 // ===========================================================================
 struct GatherPC {
-    uint width;
-    uint height;
+    uint  width;
+    uint  height;
+    uint  hasDepth;
+    uint  isExtrap;
+    uint  hasPrevMv;
+    float fraction;          // same value as WarpSplatPC::fraction
+    float depthOcclusionEps; // same value as the blend's
+    uint  pad0;
 };
 
 [[vk::push_constant]]
@@ -250,13 +238,53 @@ ConstantBuffer<GatherPC> pcGather;
 [[vk::binding(1, 0)]] StructuredBuffer<float4>               gSrcCol1;
 [[vk::binding(2, 0)]] StructuredBuffer<uint>                 gWinIdx0In;
 [[vk::binding(3, 0)]] StructuredBuffer<uint>                 gWinIdx1In;
-[[vk::binding(4, 0)]] StructuredBuffer<float4>               gWin0;
-[[vk::binding(5, 0)]] StructuredBuffer<float4>               gWin1;
-[[vk::binding(6, 0)]] StructuredBuffer<float>                gWinPw0;
-[[vk::binding(7, 0)]] StructuredBuffer<float>                gWinPw1;
-[[vk::binding(8, 0)]] RWStructuredBuffer<float4>             gOutWarp0;
-[[vk::binding(9, 0)]] RWStructuredBuffer<float4>             gOutWarp1;
-[[vk::binding(10, 0)]] RWStructuredBuffer<CynfiWarpAuxPixel> gOutAux;
+[[vk::binding(4, 0)]] StructuredBuffer<float2>               gFlow01In;
+[[vk::binding(5, 0)]] StructuredBuffer<float2>               gFlow10In;
+[[vk::binding(6, 0)]] StructuredBuffer<float2>               gPrevMv10In;
+[[vk::binding(7, 0)]] StructuredBuffer<float>                gDepth0In;
+[[vk::binding(8, 0)]] StructuredBuffer<float>                gDepth1In;
+[[vk::binding(9, 0)]] StructuredBuffer<float>                gFbErr0In;
+[[vk::binding(10, 0)]] StructuredBuffer<float>               gFbErr1In;
+[[vk::binding(11, 0)]] StructuredBuffer<float>               gPhotoW0In;
+[[vk::binding(12, 0)]] StructuredBuffer<float>               gPhotoW1In;
+[[vk::binding(13, 0)]] RWStructuredBuffer<float4>            gOutWarp0; // w = analytical visibility
+[[vk::binding(14, 0)]] RWStructuredBuffer<float4>            gOutWarp1; // w = depth, -1 = hole
+[[vk::binding(15, 0)]] RWStructuredBuffer<CynfiWarpAuxPixel> gOutAux;
+
+struct WarpedStream {
+    float3 color;
+    float  depth;
+    float  valid;
+    float  fbErr;
+    float  flowMag;
+    float  photoW;
+};
+
+WarpedStream gatherStream(StructuredBuffer<float4> srcCol, StructuredBuffer<float> depth,
+                          StructuredBuffer<float> fbErr, StructuredBuffer<float> photoW,
+                          uint winner, uint x, uint y, bool stream1) {
+    WarpedStream s;
+    if (winner == kEmptyKey) { // no source landed here
+        s.color = float3(0.0, 0.0, 0.0);
+        s.depth = 1.0;
+        s.valid = 0.0;
+        s.fbErr = 4.0;
+        s.flowMag = 0.0;
+        s.photoW = 0.0;
+        return s;
+    }
+    uint wy = winner / pcGather.width;
+    uint wx = winner - wy * pcGather.width;
+    float2 d = warpDisplacement(gFlow01In, gFlow10In, gPrevMv10In, pcGather.width, pcGather.height, wx, wy,
+                                stream1, pcGather.isExtrap != 0u, pcGather.hasPrevMv != 0u, pcGather.fraction);
+    s.color = sampleColorBilinear(srcCol, pcGather.width, pcGather.height, float(x) - d.x, float(y) - d.y).xyz;
+    s.depth = (pcGather.hasDepth != 0u) ? sanitizeDepth(depth[winner]) : 0.5;
+    s.valid = 1.0;
+    s.fbErr = fbErr[winner];
+    s.flowMag = length(d);
+    s.photoW = photoW[winner];
+    return s;
+}
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -266,45 +294,22 @@ public void mainWarpGather(uint3 tid : SV_DispatchThreadID) {
     if (x >= pcGather.width || y >= pcGather.height) return;
 
     uint qIdx = y * pcGather.width + x;
+    WarpedStream s0 = gatherStream(gSrcCol0, gDepth0In, gFbErr0In, gPhotoW0In, gWinIdx0In[qIdx], x, y, false);
+    WarpedStream s1 = gatherStream(gSrcCol1, gDepth1In, gFbErr1In, gPhotoW1In, gWinIdx1In[qIdx], x, y, true);
+
     CynfiWarpAuxPixel aux;
+    aux.depth0  = s0.depth;
+    aux.depth1  = s1.depth;
+    aux.valid0  = s0.valid;
+    aux.valid1  = s1.valid;
+    aux.fbErr0  = s0.fbErr;
+    aux.fbErr1  = s1.fbErr;
+    aux.flowMag = max(s0.flowMag, s1.flowMag);
+    aux.photoW  = max(s0.photoW, s1.photoW);
 
-    float mag0 = 0.0;
-    float pw0 = 0.0;
-    if (gWinIdx0In[qIdx] != kEmptyKey) {
-        float4 w0 = gWin0[qIdx];
-        gOutWarp0[qIdx] = sampleColorBilinear(gSrcCol0, pcGather.width, pcGather.height,
-                                              float(x) - w0.x, float(y) - w0.y);
-        aux.depth0 = w0.z;
-        aux.valid0 = 1.0;
-        aux.fbErr0 = w0.w;
-        mag0 = length(w0.xy);
-        pw0 = gWinPw0[qIdx];
-    } else {
-        gOutWarp0[qIdx] = float4(0.0, 0.0, 0.0, 1.0);
-        aux.depth0 = 1.0;
-        aux.valid0 = 0.0;
-        aux.fbErr0 = 4.0;
-    }
-
-    float mag1 = 0.0;
-    float pw1 = 0.0;
-    if (gWinIdx1In[qIdx] != kEmptyKey) {
-        float4 w1 = gWin1[qIdx];
-        gOutWarp1[qIdx] = sampleColorBilinear(gSrcCol1, pcGather.width, pcGather.height,
-                                              float(x) - w1.x, float(y) - w1.y);
-        aux.depth1 = w1.z;
-        aux.valid1 = 1.0;
-        aux.fbErr1 = w1.w;
-        mag1 = length(w1.xy);
-        pw1 = gWinPw1[qIdx];
-    } else {
-        gOutWarp1[qIdx] = float4(0.0, 0.0, 0.0, 1.0);
-        aux.depth1 = 1.0;
-        aux.valid1 = 0.0;
-        aux.fbErr1 = 4.0;
-    }
-
-    aux.flowMag = max(mag0, mag1);
-    aux.photoW  = max(pw0, pw1);
+    CynfiBaseVisibility vis = cynfiBaseVisibility(aux, pcGather.fraction, pcGather.isExtrap,
+                                                  pcGather.depthOcclusionEps);
+    gOutWarp0[qIdx] = float4(s0.color, vis.visM);
+    gOutWarp1[qIdx] = float4(s1.color, cynfiPackBaseDepth(vis));
     gOutAux[qIdx] = aux;
 }

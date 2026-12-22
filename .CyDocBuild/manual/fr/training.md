@@ -4,7 +4,7 @@ title: Entraîner et évaluer
 description: Entraîner un modèle avec des séquences réservées et interpréter les résultats.
 section: Parcours
 order: 5
-sourceRevision: 2
+sourceRevision: 3
 parent: overview
 ---
 
@@ -29,9 +29,20 @@ Pour l’entraînement Vulkan, utilisez l’exécutable `vk-release` et `--backe
 | `--seqs` | `6` | Séquences d’entraînement |
 | `--val-seqs` | `2` | Séquences réservées ; zéro désactive cette évaluation |
 | `--width`, `--height` | `256`, `144` | Dimensions des images synthétiques |
+| `--scales` | `1` | Multiples de résolution, p. ex. `1,2,4` : la séquence *s* utilise l’échelle *s* modulo leur nombre |
 | `--lr` | `0.004` | Taux d’apprentissage Adam fini et positif |
 | `--device` | `-1` | Sélection GPU automatique ou indice positif ou nul |
 | `--out` | `cynfi_model.cynfi` | Fichier de modèle de sortie |
+
+## Couvrir les résolutions visées {#resolutions}
+
+Le réseau ne voit que quelques pixels autour du pixel de sortie. Un modèle entraîné seulement en 256×144 perd en qualité en 1080p. Mélangez les résolutions avec `--scales`, avec assez de séquences pour chacune et assez d’époques :
+
+```sh
+./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --width 256 --height 144 --scales 1,2,4 --seqs 12 --val-seqs 1 --epochs 180 --lr 0.002 --out build/model.cynfi
+```
+
+Comptez plusieurs minutes sur un GPU de bureau ; les échantillons restent en mémoire vive (environ 3 Go ici, bien plus avec une échelle 1080p). Chaque fenêtre réservée est évaluée à toutes les échelles. L’exposition ne demande pas ce mélange : les entrées du réseau sont déjà [normalisées en exposition](doc:pipeline#exposure).
 
 ## Comprendre le résultat {#evaluation}
 

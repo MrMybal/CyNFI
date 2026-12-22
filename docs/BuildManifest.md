@@ -86,7 +86,6 @@ separate.
 | `warp_clear.spv` | `warp_z.slang` | `mainWarpClear` | `spirv_1_5` | — | required |
 | `warp_splat_key.spv` | `warp_z.slang` | `mainWarpSplatKey` | `spirv_1_5` | — | required |
 | `warp_splat_index.spv` | `warp_z.slang` | `mainWarpSplatIndex` | `spirv_1_5` | — | required |
-| `warp_resolve_win.spv` | `warp_z.slang` | `mainWarpResolveWin` | `spirv_1_5` | — | required |
 | `warp_gather.spv` | `warp_z.slang` | `mainWarpGather` | `spirv_1_5` | — | required |
 | `blend_analytical.spv` | `neural_blend_inline.slang` | `mainBlendAnalytical` | `spirv_1_5` | — | required |
 | `blend_inline_fp16.spv` | `neural_blend_inline.slang` | `mainBlendInlineFp16` | `spirv_1_5` | — | required (common path) |
@@ -100,9 +99,9 @@ separate.
 
 Use: without embedded SPIR-V, a missing **required** program makes `VkNfiSession::create` fail; a
 missing **training** program makes it fail when `enableTraining` is set; a missing **optional**
-program disables that blend path (`activeBackend()` says so). NVIDIA's CoopVec path
-(`blend_inline_coopvec`) takes the driver a long time to compile the first time: give a pipeline
-cache (`ExternalVkContext::pipelineCache`) the engine keeps between runs.
+program disables that blend path (`activeBackend()` says so). NVIDIA's driver takes a few seconds to
+compile the CoopVec path (`blend_inline_coopvec`) the first time: give a pipeline cache
+(`ExternalVkContext::pipelineCache`) the engine keeps between runs.
 
 Slang reports `E39001` (overlapping explicit bindings) for the files that group several entry
 points (`hybrid_flow.slang`, `warp_z.slang`, `luma_pyramid.slang`...): each entry point only uses its

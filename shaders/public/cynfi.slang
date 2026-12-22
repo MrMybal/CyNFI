@@ -33,6 +33,7 @@ public struct CynfiSceneCutGpuResult {
     public float mvDivergence;
     public float maxFlowMagPx;
     public uint  isSceneCut;
+    public float exposureScale; // colour * exposureScale = exposure-normalised colour (cynfiExposureScale)
 };
 
 public struct CynfiPixelBaseInfo {
@@ -64,6 +65,8 @@ public struct CynfiBlendContext {
 // Shared numeric conventions, mirrored in include/cynfi/core/types.hpp.
 public static const float CYNFI_MAX_MOTION_VECTOR_PX = 8192.0;
 public static const float CYNFI_MAX_FEATURE_COLOR    = 65000.0; // < 65504 (largest finite fp16)
+public static const float CYNFI_EXPOSURE_REF_LUMA    = 0.40;    // luma level every threshold is tuned at
+public static const float CYNFI_MAX_EXPOSURE_SCALE   = 1.0e4;   // scale is kept in [1 / this, this]
 
 // Engine motion vector: NaN/Inf -> 0, then clamped to +-CYNFI_MAX_MOTION_VECTOR_PX.
 public float2 cynfiSanitizeMv(float2 v) {
@@ -75,6 +78,28 @@ public float2 cynfiSanitizeMv(float2 v) {
 public float3 cynfiSanitizeColor(float3 v) {
     float3 c = clamp(v, -CYNFI_MAX_FEATURE_COLOR, CYNFI_MAX_FEATURE_COLOR);
     return float3(isfinite(v.x) ? c.x : 0.0, isfinite(v.y) ? c.y : 0.0, isfinite(v.z) ? c.z : 0.0);
+}
+
+// Exposure of a frame pair, accumulated over the 1/16 luma of both frames: x = sum(w), y = sum(w * ln Y)
+// with w = Y^(1/4). The weight keeps black areas (letterbox, space) from ruining the log-average, and
+// is weak enough for small very bright highlights not to dominate as they do in a plain average.
+public float2 cynfiExposureTerm(float luma) {
+    float y = isfinite(luma) ? clamp(luma, 0.0, CYNFI_MAX_FEATURE_COLOR) : 0.0;
+    float w = sqrt(sqrt(y));
+    return float2(w, w * log(max(y, 1.0e-20)));
+}
+
+// Scale that brings the pair to CYNFI_EXPOSURE_REF_LUMA. Multiplying both frames by k divides the
+// result by k: thresholds and network inputs become independent of the host's exposure.
+public float cynfiExposureScale(float2 sumTerms) {
+    if (!(sumTerms.x > 0.0)) return 1.0; // black pair
+    float scale = CYNFI_EXPOSURE_REF_LUMA * exp(-sumTerms.y / sumTerms.x);
+    return clamp(scale, 1.0 / CYNFI_MAX_EXPOSURE_SCALE, CYNFI_MAX_EXPOSURE_SCALE);
+}
+
+// Exposure-normalised network input colour (finite in FP16).
+public float3 cynfiFeatureColor(float3 c, float exposureScale) {
+    return clamp(c * exposureScale, -CYNFI_MAX_FEATURE_COLOR, CYNFI_MAX_FEATURE_COLOR);
 }
 
 // Round half up (floor(x + 0.5)), identical to cynfi::roundHalfUp on the CPU.
@@ -104,7 +129,80 @@ public float cynfiSigmoid(float x) {
     return z / (1.0 + z);
 }
 
-public CynfiPixelBaseInfo cynfiEvalPixelBase(
+public struct CynfiBaseVisibility {
+    public float visM;  // blend weight of warp1 (analytical visibility)
+    public float depth; // depth of the surface the pixel shows
+    public bool  valid; // at least one warped stream covers the pixel
+};
+
+// Analytical visibility prior of one warped pixel. color = lerp(warp0, warp1, visM) in every case: a
+// pixel covered by one stream only gets exactly 0 or 1.
+public CynfiBaseVisibility cynfiBaseVisibility(CynfiWarpAuxPixel a, float tOrDt, uint isExtrap, float depthOcclusionEps) {
+    bool v0 = (a.valid0 > 0.5);
+    bool v1 = (a.valid1 > 0.5);
+    CynfiBaseVisibility r;
+    r.valid = (v0 || v1);
+    if (isExtrap == 0u) {
+        if (v0 && v1) {
+            float zDiff = a.depth0 - a.depth1;
+            if (zDiff < -depthOcclusionEps) {
+                r.visM = 0.05;
+                r.depth = a.depth0;
+            } else if (zDiff > depthOcclusionEps) {
+                r.visM = 0.95;
+                r.depth = a.depth1;
+            } else {
+                float w0 = (1.0 - tOrDt) / (1.0 + a.fbErr0);
+                float w1 = tOrDt / (1.0 + a.fbErr1);
+                r.visM = w1 / max(w0 + w1, 1e-6);
+                r.depth = min(a.depth0, a.depth1);
+            }
+        } else if (v0) {
+            r.visM = 0.0;
+            r.depth = a.depth0;
+        } else if (v1) {
+            r.visM = 1.0;
+            r.depth = a.depth1;
+        } else {
+            r.visM = tOrDt;
+            r.depth = 1.0;
+        }
+    } else {
+        if (v1 && v0) {
+            if (a.depth1 <= a.depth0 + depthOcclusionEps) {
+                float secW = (abs(a.depth1 - a.depth0) <= depthOcclusionEps)
+                    ? clamp(a.fbErr1 * 0.08, 0.0, 0.25)
+                    : 0.0;
+                r.visM = 1.0 - secW;
+                r.depth = a.depth1;
+            } else {
+                r.visM = 0.15;
+                r.depth = a.depth0;
+            }
+        } else if (v1) {
+            r.visM = 1.0;
+            r.depth = a.depth1;
+        } else if (v0) {
+            r.visM = 0.0;
+            r.depth = a.depth0;
+        } else {
+            r.visM = 0.5;
+            r.depth = 1.0;
+        }
+    }
+    return r;
+}
+
+// The blend reads up to 20 neighbours per pixel. mainWarpGather therefore stores the visibility in
+// the free w channels of the warped colours: warp0.w = visM, warp1.w = depth, or -1 when no stream
+// covers the pixel. A neighbour then costs two float4 reads and no recomputation.
+public float cynfiPackBaseDepth(CynfiBaseVisibility v) {
+    return v.valid ? v.depth : -1.0;
+}
+
+// kPackedBase: warp0.w / warp1.w were written by mainWarpGather for the same mode, time and depth
+// epsilon. false (default): recompute from the aux buffer, whatever w holds (training, host shaders).
+public CynfiPixelBaseInfo cynfiEvalPixelBase<let kPackedBase : bool = false>(
     StructuredBuffer<float4> gWarp0,
     StructuredBuffer<float4> gWarp1,
     StructuredBuffer<CynfiWarpAuxPixel> gAux,
@@ -113,84 +211,27 @@ public CynfiPixelBaseInfo cynfiEvalPixelBase(
     uint isExtrap,
     float depthOcclusionEps)
 {
-    CynfiWarpAuxPixel a = gAux[idx];
-    float3 c0 = gWarp0[idx].xyz;
-    float3 c1 = gWarp1[idx].xyz;
-    bool v0 = (a.valid0 > 0.5);
-    bool v1 = (a.valid1 > 0.5);
-
+    float4 w0 = gWarp0[idx];
+    float4 w1 = gWarp1[idx];
     CynfiPixelBaseInfo info;
-    info.color = float3(0.0, 0.0, 0.0);
-    info.depth = 1.0;
-    info.visM  = 0.5;
-    info.valid = false;
-
-    if (isExtrap == 0u) {
-        if (v0 && v1) {
-            info.valid = true;
-            float zDiff = a.depth0 - a.depth1;
-            if (zDiff < -depthOcclusionEps) {
-                info.visM = 0.05;
-                info.depth = a.depth0;
-            } else if (zDiff > depthOcclusionEps) {
-                info.visM = 0.95;
-                info.depth = a.depth1;
-            } else {
-                float w0 = (1.0 - tOrDt) / (1.0 + a.fbErr0);
-                float w1 = tOrDt / (1.0 + a.fbErr1);
-                info.visM = w1 / max(w0 + w1, 1e-6);
-                info.depth = min(a.depth0, a.depth1);
-            }
-            info.color = lerp(c0, c1, info.visM);
-        } else if (v0) {
-            info.valid = true;
-            info.visM = 0.0;
-            info.depth = a.depth0;
-            info.color = c0;
-        } else if (v1) {
-            info.valid = true;
-            info.visM = 1.0;
-            info.depth = a.depth1;
-            info.color = c1;
-        } else {
-            info.valid = false;
-            info.visM = tOrDt;
-            info.depth = 1.0;
-        }
+    if (kPackedBase) {
+        info.valid = (w1.w >= 0.0);
+        info.visM  = w0.w;
+        info.depth = info.valid ? w1.w : 1.0;
+        // No test on valid: mainWarpGather leaves both colours at 0 in a hole, and a branch here keeps
+        // the driver from removing the neighbour reads whose result is not used (measured: 4x slower).
+        info.color = lerp(w0.xyz, w1.xyz, info.visM);
     } else {
-        if (v1 && v0) {
-            info.valid = true;
-            if (a.depth1 <= a.depth0 + depthOcclusionEps) {
-                float secW = (abs(a.depth1 - a.depth0) <= depthOcclusionEps)
-                    ? clamp(a.fbErr1 * 0.08, 0.0, 0.25)
-                    : 0.0;
-                info.visM = 1.0 - secW;
-                info.depth = a.depth1;
-            } else {
-                info.visM = 0.15;
-                info.depth = a.depth0;
-            }
-            info.color = lerp(c0, c1, info.visM);
-        } else if (v1) {
-            info.valid = true;
-            info.visM = 1.0;
-            info.depth = a.depth1;
-            info.color = c1;
-        } else if (v0) {
-            info.valid = true;
-            info.visM = 0.0;
-            info.depth = a.depth0;
-            info.color = c0;
-        } else {
-            info.valid = false;
-            info.visM = 0.5;
-            info.depth = 1.0;
-        }
+        CynfiBaseVisibility v = cynfiBaseVisibility(gAux[idx], tOrDt, isExtrap, depthOcclusionEps);
+        info.valid = v.valid;
+        info.visM  = v.visM;
+        info.depth = v.depth;
+        info.color = info.valid ? lerp(w0.xyz, w1.xyz, info.visM) : float3(0.0, 0.0, 0.0);
     }
     return info;
 }
 
-public CynfiScaleGather cynfiGatherNeighborhood(
+public CynfiScaleGather cynfiGatherNeighborhood<let kPackedBase : bool = false>(
     StructuredBuffer<float4> gWarp0,
     StructuredBuffer<float4> gWarp1,
     StructuredBuffer<CynfiWarpAuxPixel> gAux,
@@ -223,7 +264,7 @@ public CynfiScaleGather cynfiGatherNeighborhood(
         for (int ox = -1; ox <= 1; ++ox) {
             int nx = clamp(int(x) + ox * stride, 0, int(width) - 1);
             uint nIdx = uint(ny) * width + uint(nx);
-            CynfiPixelBaseInfo p = cynfiEvalPixelBase(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
+            CynfiPixelBaseInfo p = cynfiEvalPixelBase<kPackedBase>(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
             res.samples[k] = p;
             if (p.valid) {
                 validCnt += 1u;
@@ -267,7 +308,7 @@ public CynfiScaleGather cynfiGatherNeighborhood(
     return res;
 }
 
-public CynfiScaleGather cynfiGatherCross5Stride2(
+public CynfiScaleGather cynfiGatherCross5Stride2<let kPackedBase : bool = false>(
     StructuredBuffer<float4> gWarp0,
     StructuredBuffer<float4> gWarp1,
     StructuredBuffer<CynfiWarpAuxPixel> gAux,
@@ -302,7 +343,7 @@ public CynfiScaleGather cynfiGatherCross5Stride2(
         int nx = clamp(int(x) + kOx[i], 0, int(width) - 1);
         int ny = clamp(int(y) + kOy[i], 0, int(height) - 1);
         uint nIdx = uint(ny) * width + uint(nx);
-        CynfiPixelBaseInfo p = cynfiEvalPixelBase(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
+        CynfiPixelBaseInfo p = cynfiEvalPixelBase<kPackedBase>(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
         pts[1u + i] = p;
         if (p.valid) {
             validCnt += 1u;
@@ -332,7 +373,7 @@ public CynfiScaleGather cynfiGatherCross5Stride2(
     return res;
 }
 
-public float3 cynfiGatherWideBackgroundFill(
+public float3 cynfiGatherWideBackgroundFill<let kPackedBase : bool = false>(
     StructuredBuffer<float4> gWarp0,
     StructuredBuffer<float4> gWarp1,
     StructuredBuffer<CynfiWarpAuxPixel> gAux,
@@ -357,7 +398,7 @@ public float3 cynfiGatherWideBackgroundFill(
             int nx = clamp(int(x) + kDx[d] * r, 0, int(width) - 1);
             int ny = clamp(int(y) + kDy[d] * r, 0, int(height) - 1);
             uint nIdx = uint(ny) * width + uint(nx);
-            CynfiPixelBaseInfo p = cynfiEvalPixelBase(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
+            CynfiPixelBaseInfo p = cynfiEvalPixelBase<kPackedBase>(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
             if (p.valid) {
                 found[cnt] = p;
                 cnt += 1u;
@@ -379,7 +420,7 @@ public float3 cynfiGatherWideBackgroundFill(
     return float3(0.0, 0.0, 0.0);
 }
 
-public void cynfiExtractFeaturesAndContext(
+public void cynfiExtractFeaturesAndContext<let kPackedBase : bool = false>(
     StructuredBuffer<float4> gWarp0,
     StructuredBuffer<float4> gWarp1,
     StructuredBuffer<CynfiWarpAuxPixel> gAux,
@@ -392,6 +433,7 @@ public void cynfiExtractFeaturesAndContext(
     float depthOcclusionEps,
     float disoccBoost,
     float shadowReflBoost,
+    float exposureScale, // CynfiSceneCutGpuResult::exposureScale: only the network inputs are scaled
     out float features[32],
     out CynfiBlendContext ctx)
 {
@@ -403,9 +445,9 @@ public void cynfiExtractFeaturesAndContext(
     bool v1 = (aux.valid1 > 0.5);
     bool isHole = (!v0 && !v1);
 
-    CynfiScaleGather g2 = cynfiGatherNeighborhood(gWarp0, gWarp1, gAux, width, height, x, y, 1, isHole, tOrDt, isExtrap, depthOcclusionEps);
+    CynfiScaleGather g2 = cynfiGatherNeighborhood<kPackedBase>(gWarp0, gWarp1, gAux, width, height, x, y, 1, isHole, tOrDt, isExtrap, depthOcclusionEps);
     CynfiPixelBaseInfo centerBase = g2.samples[4];
-    CynfiScaleGather g4 = cynfiGatherCross5Stride2(gWarp0, gWarp1, gAux, width, height, x, y, centerBase, isHole, tOrDt, isExtrap, depthOcclusionEps);
+    CynfiScaleGather g4 = cynfiGatherCross5Stride2<kPackedBase>(gWarp0, gWarp1, gAux, width, height, x, y, centerBase, isHole, tOrDt, isExtrap, depthOcclusionEps);
 
     // Explicit branches: HLSL/Slang '?:' may evaluate both operands, which would run the 32-read wide
     // fill for every pixel instead of only where both gathers came back empty.
@@ -415,7 +457,7 @@ public void cynfiExtractFeaturesAndContext(
     } else if (g4.validFrac > 0.0) {
         bgFill2 = g4.color;
     } else {
-        bgFill2 = cynfiGatherWideBackgroundFill(gWarp0, gWarp1, gAux, width, height, x, y, tOrDt, isExtrap, depthOcclusionEps);
+        bgFill2 = cynfiGatherWideBackgroundFill<kPackedBase>(gWarp0, gWarp1, gAux, width, height, x, y, tOrDt, isExtrap, depthOcclusionEps);
     }
     float3 bgFill4 = (g4.validFrac > 0.0) ? g4.color : bgFill2;
 
@@ -467,7 +509,7 @@ public void cynfiExtractFeaturesAndContext(
                     ctx.tapMaskBias[4] = 0.0;
                 } else {
                     uint nIdx = uint(ny) * width + uint(nx);
-                    CynfiPixelBaseInfo nb = cynfiEvalPixelBase(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
+                    CynfiPixelBaseInfo nb = cynfiEvalPixelBase<kPackedBase>(gWarp0, gWarp1, gAux, nIdx, tOrDt, isExtrap, depthOcclusionEps);
                     if (nb.valid) {
                         bool isFgAtHole = (nb.depth < bgThresh);
                         ctx.tapColors[k] = isFgAtHole ? bgFill2 : nb.color;
@@ -484,7 +526,7 @@ public void cynfiExtractFeaturesAndContext(
 
     float bgDepthGap = clamp((g2.maxDepth - g2.minDepth) * 10.0, 0.0, 1.0);
     float3 cd = abs(ctx.c1Safe - ctx.c0Safe);
-    float colorDiff = (cd.x + cd.y + cd.z) * (1.0 / 3.0);
+    float colorDiff = (cd.x + cd.y + cd.z) * (1.0 / 3.0) * exposureScale;
     float impW = 1.0;
     if (isHole || (v0 != v1) || bgDepthGap > 0.12) {
         impW += disoccBoost;
@@ -498,15 +540,20 @@ public void cynfiExtractFeaturesAndContext(
     uint by = min(y, height - 1u - y);
     float borderDist = clamp(float(min(bx, by)) * (1.0 / 32.0), 0.0, 1.0);
 
-    features[0]  = ctx.c0Safe.x;
-    features[1]  = ctx.c0Safe.y;
-    features[2]  = ctx.c0Safe.z;
-    features[3]  = ctx.c1Safe.x;
-    features[4]  = ctx.c1Safe.y;
-    features[5]  = ctx.c1Safe.z;
-    features[6]  = ctx.c1Safe.x - ctx.c0Safe.x;
-    features[7]  = ctx.c1Safe.y - ctx.c0Safe.y;
-    features[8]  = ctx.c1Safe.z - ctx.c0Safe.z;
+    float3 f0  = cynfiFeatureColor(ctx.c0Safe, exposureScale);
+    float3 f1  = cynfiFeatureColor(ctx.c1Safe, exposureScale);
+    float3 fb2 = cynfiFeatureColor(bgFill2, exposureScale);
+    float3 fb4 = cynfiFeatureColor(bgFill4, exposureScale);
+
+    features[0]  = f0.x;
+    features[1]  = f0.y;
+    features[2]  = f0.z;
+    features[3]  = f1.x;
+    features[4]  = f1.y;
+    features[5]  = f1.z;
+    features[6]  = f1.x - f0.x;
+    features[7]  = f1.y - f0.y;
+    features[8]  = f1.z - f0.z;
     features[9]  = aux.depth0;
     features[10] = aux.depth1;
     features[11] = clamp((aux.depth0 - aux.depth1) * 10.0, -1.0, 1.0);
@@ -518,18 +565,39 @@ public void cynfiExtractFeaturesAndContext(
     features[17] = tOrDt;
     features[18] = (isExtrap != 0u) ? 1.0 : 0.0;
     features[19] = clamp(aux.flowMag * 0.05, 0.0, 1.0);
-    features[20] = bgFill2.x;
-    features[21] = bgFill2.y;
-    features[22] = bgFill2.z;
+    features[20] = fb2.x;
+    features[21] = fb2.y;
+    features[22] = fb2.z;
     features[23] = g2.validFrac;
-    features[24] = bgFill4.x;
-    features[25] = bgFill4.y;
-    features[26] = bgFill4.z;
+    features[24] = fb4.x;
+    features[25] = fb4.y;
+    features[26] = fb4.z;
     features[27] = g4.validFrac;
-    features[28] = g2.lumaVar;
+    features[28] = min(g2.lumaVar * exposureScale, CYNFI_MAX_FEATURE_COLOR);
     features[29] = bgDepthGap;
     features[30] = borderDist;
     features[31] = ctx.analyticalVis;
+}
+
+// Same without exposure normalisation (exposureScale = 1), from the aux buffer.
+public void cynfiExtractFeaturesAndContext(
+    StructuredBuffer<float4> gWarp0,
+    StructuredBuffer<float4> gWarp1,
+    StructuredBuffer<CynfiWarpAuxPixel> gAux,
+    uint width,
+    uint height,
+    uint x,
+    uint y,
+    float tOrDt,
+    uint isExtrap,
+    float depthOcclusionEps,
+    float disoccBoost,
+    float shadowReflBoost,
+    out float features[32],
+    out CynfiBlendContext ctx)
+{
+    cynfiExtractFeaturesAndContext<false>(gWarp0, gWarp1, gAux, width, height, x, y, tOrDt, isExtrap,
+                                          depthOcclusionEps, disoccBoost, shadowReflBoost, 1.0, features, ctx);
 }
 
 public float3 cynfiReconstructFromLogits(

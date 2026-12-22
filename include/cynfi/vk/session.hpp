@@ -106,6 +106,16 @@ struct VkStageTimestampSlots {
     uint32_t baseQuery = 0; // Uses 8 consecutive queries [baseQuery .. baseQuery+7]
 };
 
+// Optional arguments of recordTrainStepFromWarp.
+struct NfiTrainStepOptions {
+    // Frame size of the sample, 0 = the session's. Any shape whose pixel count fits in the session.
+    uint32_t width  = 0;
+    uint32_t height = 0;
+    // WarpResult::exposureScale of a sample warped on the CPU. <= 0: the scale measured by the last
+    // recordPrepareFlow of this session (1 when there was none).
+    float exposureScale = 0.0f;
+};
+
 // Non-owning Vulkan 1.3 + Slang NFI session.
 // NEVER owns VkDevice or VkQueue; records compute dispatches + vkCmdPipelineBarrier2
 // directly into the caller-provided VkCommandBuffer. Keeps its own copy of the (shared) VkContext.
@@ -215,7 +225,8 @@ public:
                                  BufferSlice gtColorBuf,
                                  float tOrDt,
                                  GenerationMode mode,
-                                 const NfiLossConfig& lossCfg);
+                                 const NfiLossConfig& lossCfg,
+                                 const NfiTrainStepOptions& options = {});
 
     // Non-blocking loss readback: copies the 4-byte mean loss of the last recorded train step into
     // `dst` (any offset multiple of 4, TRANSFER_DST usage), barriers included. Read it after the fence.
@@ -224,11 +235,13 @@ public:
     // Non-blocking scene-cut readback: copies the statistics of the last recordPrepareFlow into `dst`
     // (kSceneCutStatsBytes, TRANSFER_DST usage), barrier to the host included. After the submission
     // completed, decodeSceneCutStats(the bytes).
-    static constexpr uint64_t kSceneCutStatsBytes = 32;
+    static constexpr uint64_t kSceneCutStatsBytes = 36;
     [[nodiscard]] Status recordSceneCutStatsReadback(VkCommandBuffer cmd, BufferSlice dst) const;
     [[nodiscard]] static Result<SceneCutStats> decodeSceneCutStats(const void* data, uint64_t bytes);
 
     // Diagnostics: buffers of the last recorded passes (valid until the session is destroyed).
+    // The w channels of the warped colours are not alpha: warp0.w is the analytical blend weight of
+    // warp1, warp1.w the depth of the visible surface or -1 where neither stream covers the pixel.
     [[nodiscard]] BufferSlice           lastFlow0To1Buffer() const noexcept;
     [[nodiscard]] BufferSlice           lastFlow1To0Buffer() const noexcept;
     [[nodiscard]] BufferSlice           lastFbErr0Buffer() const noexcept;

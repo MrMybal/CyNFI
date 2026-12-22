@@ -31,7 +31,6 @@ CYNFI_PROGRAM(flow_fb_err, "hybrid_flow.slang", "mainFlowFbErr", "spirv_1_5", ""
 CYNFI_PROGRAM(warp_clear, "warp_z.slang", "mainWarpClear", "spirv_1_5", "", "", Required)
 CYNFI_PROGRAM(warp_splat_key, "warp_z.slang", "mainWarpSplatKey", "spirv_1_5", "", "", Required)
 CYNFI_PROGRAM(warp_splat_index, "warp_z.slang", "mainWarpSplatIndex", "spirv_1_5", "", "", Required)
-CYNFI_PROGRAM(warp_resolve_win, "warp_z.slang", "mainWarpResolveWin", "spirv_1_5", "", "", Required)
 CYNFI_PROGRAM(warp_gather, "warp_z.slang", "mainWarpGather", "spirv_1_5", "", "", Required)
 // Stage 4: neural blend and inpaint (FP16 / DP4a / CoopVec through CyNNL's inline evaluators)
 CYNFI_PROGRAM(blend_analytical, "neural_blend_inline.slang", "mainBlendAnalytical", "spirv_1_5", "", "", Required)

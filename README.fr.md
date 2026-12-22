@@ -34,11 +34,12 @@ Commencez avec le backend CPU analytique, puis chargez des modèles `.cynfi` ent
 ## Fonctionnalités
 
 - Détection des changements de scène, flot hybride géométrique/photométrique et contrôles de cohérence bidirectionnelle.
+- Résultat indépendant de l’exposition et de l’unité des couleurs d’entrée.
 - Projection déterministe privilégiant la profondeur la plus proche, collecte bilinéaire et correction des trous guidée par la profondeur.
 - Visibilité neuronale et noyaux 3×3 normalisés, avec repli analytique.
 - Préréglages `Tiny` (2×16), `Balanced` (2×32) et `Ultra` (3×64) ; 32 entrées et 10 sorties.
 - Calcul CPU FP32, FP16 et DP4a ; calcul Vulkan optionnel FP16, DP4a, matrices coopératives et vecteurs coopératifs selon le matériel.
-- Composition séparée du HUD à alpha droit ou prémultiplié, entraînement CPU/GPU et modèles versionnés.
+- Composition séparée du HUD à alpha droit ou prémultiplié, entraînement CPU/GPU multi-résolution et modèles versionnés.
 - Manuel HTML anglais/français avec recherche, lisible depuis les fichiers locaux, généré avec **CyDoc 0.2.0**.
 
 ---
@@ -76,7 +77,7 @@ Sous Windows, lancez ces commandes dans un terminal développeur Visual Studio x
 cmake --preset vk-release -DCYNNL_DIR=../CyNNL
 cmake --build --preset vk-release --parallel
 ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation
-./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi
+./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --width 256 --height 144 --scales 1,2,4 --seqs 12 --val-seqs 1 --epochs 180 --lr 0.002 --out build/model.cynfi
 ```
 
 Sous Windows, les exécutables portent le suffixe `.exe`. La commande de validation nécessite la couche Khronos. Pour l’entraînement CPU, utilisez `./build/cpu-release/cynfi-train --backend cpu` avec les mêmes options de modèle.

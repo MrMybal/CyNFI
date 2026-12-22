@@ -78,9 +78,9 @@ public void mainBlendInlineCoopMat(uint3 gid : SV_GroupID, uint3 ltid : SV_Group
     CynfiBlendContext ctx;
     if (active) {
         float feat[32];
-        cynfiExtractFeaturesAndContext(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
-                                       pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps, 0.0, 0.0,
-                                       feat, ctx);
+        cynfiExtractFeaturesAndContext<true>(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
+                                             pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps, 0.0, 0.0,
+                                             sc.exposureScale, feat, ctx);
         uint rowBase = lane * (32u + kRowPad);
         [ForceUnroll]
         for (uint i = 0u; i < 32u; ++i) {

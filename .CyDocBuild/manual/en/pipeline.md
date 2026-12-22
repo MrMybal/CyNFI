@@ -4,7 +4,7 @@ title: Inputs and pipeline
 description: Supply colors, depth, motion vectors and HUD data consistently.
 section: Integration
 order: 2
-revision: 1
+revision: 2
 parent: overview
 ---
 
@@ -23,10 +23,14 @@ Use matching coordinates and dimensions for both frames and optional inputs. Exc
 
 Motion vectors that are NaN/Inf become zero; finite vectors are clamped to ±8192 pixels. Blend feature colors are limited to ±65000 for FP16 safety. Nonfinite neural output falls back to the analytical blend for that pixel. Fractions must be finite and are clamped to [0,1] for interpolation or [0,1.5] for extrapolation. These guards do not correct inconsistent input conventions.
 
+## Exposure {#exposure}
+
+Colors are linear and can use any exposure or unit. Each frame pair gets one scale, computed on the 1/16 luminance of both frames (`SceneCutStats::exposureScale`), that brings it to a reference level. Scene-cut thresholds, photometric matching costs and the colors the network reads use that scale. Output colors are never rescaled: multiplying both inputs by a factor multiplies the output by the same factor. Both frames of a pair must share the same exposure.
+
 ## Processing stages {#stages}
 
 1. Build a luminance pyramid and detect scene cuts. Cut handling selects an endpoint rather than blending unrelated scenes.
-2. Combine engine motion with coarse-to-fine photometric refinement at 1/16, 1/8, 1/4 and full resolution, then apply bidirectional consistency checks.
+2. Combine engine motion with coarse-to-fine photometric refinement at 1/16, 1/8, 1/4 and full resolution, then apply bidirectional consistency checks. When the engine supplies motion vectors in both directions, `OpticalFlowConfig::refineEngineMotionVectors = false` skips the photometric search: much cheaper, but moving shadows and reflections then follow the geometry.
 3. Warp with closest-depth splatting. The depth/error key wins first, then the smallest source index breaks ties, making the winner deterministic. Gather warped samples bilinearly.
 4. Estimate visibility and a normalized depth-aware 3×3 refinement kernel, using a trained network or analytical weights.
 5. Composite the separate UI overlay.

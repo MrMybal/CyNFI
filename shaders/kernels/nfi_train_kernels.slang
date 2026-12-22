@@ -25,7 +25,7 @@ struct TrainNfiPC {
     float spatialGradWeight;
     float disoccBoost;
     float shadowReflBoost;
-    uint  pad0;
+    float exposureScale; // <= 0: the one measured by the last recordPrepareFlow (gSceneCut)
 };
 
 [[vk::push_constant]]
@@ -43,6 +43,7 @@ ConstantBuffer<TrainNfiPC> pc;
 // Blend context of every pixel, written once by mainExtractTrainFeatures and read by the two later
 // kernels (the extraction is the expensive part: 13-21 neighbor evaluations per pixel).
 [[vk::binding(9, 0)]] RWStructuredBuffer<float>           gCtxPacked;
+[[vk::binding(10, 0)]] StructuredBuffer<CynfiSceneCutGpuResult> gSceneCut;
 
 static const uint kCtxFloats = 44u; // c0Safe 3 | c1Safe 3 | tapColors 27 | tapMaskBias 9 | vis | impW
 
@@ -88,9 +89,10 @@ public void mainExtractTrainFeatures(uint3 tid : SV_DispatchThreadID) {
 
     float feat[32];
     CynfiBlendContext ctx;
-    cynfiExtractFeaturesAndContext(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
-                                   pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps,
-                                   pc.disoccBoost, pc.shadowReflBoost, feat, ctx);
+    float exposureScale = (pc.exposureScale > 0.0) ? pc.exposureScale : gSceneCut[0].exposureScale;
+    cynfiExtractFeaturesAndContext<false>(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
+                                          pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps,
+                                          pc.disoccBoost, pc.shadowReflBoost, exposureScale, feat, ctx);
 
     uint idx = y * pc.width + x;
     uint base = idx * 32u;

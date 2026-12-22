@@ -31,12 +31,18 @@ struct SceneCutStats {
     float mvDivergence   = 0.0f;
     float maxFlowMagPx   = 0.0f;
     bool  isSceneCut     = false;
+    float exposureScale  = 1.0f; // computeExposureScale of the pair; the luma fields above are not scaled
 };
 
 void buildLumaPyramidCpu(std::span<const Float4> rgba,
                          uint32_t width,
                          uint32_t height,
                          LumaPyramid& outPyr);
+
+// Scale that brings a frame pair to kExposureRefLuma: kExposureRefLuma / exp(sum(w ln Y) / sum(w))
+// over the 1/16 luma of both frames, w = Y^(1/4). Multiplying both frames by k divides it by k. The
+// weight keeps black areas and small very bright highlights from dominating. 1 for a black pair.
+[[nodiscard]] float computeExposureScale(const LumaPyramid& pyr0, const LumaPyramid& pyr1);
 
 [[nodiscard]] SceneCutStats detectSceneCutCpu(const LumaPyramid& pyr0,
                                               const LumaPyramid& pyr1,

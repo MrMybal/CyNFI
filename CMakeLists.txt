@@ -269,6 +269,7 @@ if(CYNFI_BUILD_TESTS)
 
     add_executable(cynfi-tests-cpu
         tests/cpu/main.cpp
+        tests/cpu/test_exposure_and_config.cpp
         tests/cpu/test_format_and_ui.cpp
         tests/cpu/test_grad_check.cpp
         tests/cpu/test_pipeline_cpu.cpp

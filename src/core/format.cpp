@@ -20,14 +20,18 @@ constexpr char kCynfiMagic[8] = {'C', 'Y', 'N', 'F', 'I', '\0', '\r', '\n'};
 
 // CONF section layout (60 bytes, little-endian, field by field so it does not depend on the
 // compiler's struct padding or bool representation):
-//   u32 preset | f32 x6 SceneCutConfig | u32 enablePhotometricRefinement | i32 searchRadiusCoarse
+//   u32 preset | f32 x6 SceneCutConfig | u32 photometric flags | i32 searchRadiusCoarse
 //   | f32 photoMargin, smoothnessWeight, maxFlowPx | f32 depthOcclusionEps, extrapMaxSafeFlowPx
 //   | u32 enableExtrapAccel
+// Photometric flags: bit 0 = enablePhotometricRefinement, bit 1 = !refineEngineMotionVectors. Bit 1 is
+// only set for a non-default value: such a file is refused by readers older than the flag, every other
+// file is unchanged.
 // Version 1 files memcpy'd an MSVC struct of the same size: the two bools are single bytes followed
 // by 3 padding bytes (offsets 28 and 56), so v1 reads only the low byte of those words.
 constexpr size_t kConfSectionBytes = 60u;
 constexpr size_t kConfBoolOffsetPhoto = 28u;
 constexpr size_t kConfBoolOffsetAccel = 56u;
+constexpr uint32_t kConfPhotoFlagKeepEngineMv = 2u;
 
 template <typename T>
 void appendBytes(std::vector<uint8_t>& dst, const T& val) {
@@ -46,7 +50,8 @@ std::vector<uint8_t> encodeConfSection(const NfiPipelineConfig& cfg) {
     appendBytes(out, cfg.sceneCut.mvDivergenceThresh);
     appendBytes(out, cfg.sceneCut.mvConsistencyEpsPx);
     appendBytes(out, cfg.sceneCut.maxSafeMvPx);
-    appendBytes(out, static_cast<uint32_t>(cfg.opticalFlow.enablePhotometricRefinement ? 1u : 0u));
+    appendBytes(out, (cfg.opticalFlow.enablePhotometricRefinement ? 1u : 0u) |
+                     (cfg.opticalFlow.refineEngineMotionVectors ? 0u : kConfPhotoFlagKeepEngineMv));
     appendBytes(out, cfg.opticalFlow.searchRadiusCoarse);
     appendBytes(out, cfg.opticalFlow.photoMargin);
     appendBytes(out, cfg.opticalFlow.smoothnessWeight);
@@ -89,10 +94,14 @@ Status decodeConfSection(std::span<const uint8_t> conf, uint32_t version, NfiPip
     cfg.sceneCut.mvDivergenceThresh  = readAt<float>(conf, 16);
     cfg.sceneCut.mvConsistencyEpsPx  = readAt<float>(conf, 20);
     cfg.sceneCut.maxSafeMvPx         = readAt<float>(conf, 24);
-    if (Status st = decodeBool(conf, kConfBoolOffsetPhoto, version, cfg.opticalFlow.enablePhotometricRefinement);
-        !st.ok()) {
-        return st;
+    // v1: one bool byte (0/1) + 3 padding bytes of unspecified content. v2: the photometric flags.
+    const uint32_t photoFlags = (version == 1u) ? static_cast<uint32_t>(conf[kConfBoolOffsetPhoto])
+                                                : readAt<uint32_t>(conf, kConfBoolOffsetPhoto);
+    if (photoFlags > (version == 1u ? 1u : (1u | kConfPhotoFlagKeepEngineMv))) {
+        return Status::error(StatusCode::InvalidFormat, "CONF section holds invalid photometric flags");
     }
+    cfg.opticalFlow.enablePhotometricRefinement = (photoFlags & 1u) != 0u;
+    cfg.opticalFlow.refineEngineMotionVectors   = (photoFlags & kConfPhotoFlagKeepEngineMv) == 0u;
     cfg.opticalFlow.searchRadiusCoarse = readAt<int32_t>(conf, 32);
     cfg.opticalFlow.photoMargin        = readAt<float>(conf, 36);
     cfg.opticalFlow.smoothnessWeight   = readAt<float>(conf, 40);

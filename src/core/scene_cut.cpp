@@ -108,6 +108,22 @@ void buildLumaPyramidCpu(std::span<const Float4> rgba,
     }
 }
 
+float computeExposureScale(const LumaPyramid& pyr0, const LumaPyramid& pyr1) {
+    double sumW = 0.0;
+    double sumWLog = 0.0;
+    for (const auto* luma : {&pyr0.luma16, &pyr1.luma16}) {
+        for (float v : *luma) {
+            const float y = std::isfinite(v) ? std::clamp(v, 0.0f, kMaxFeatureColor) : 0.0f;
+            const float w = std::sqrt(std::sqrt(y));
+            sumW += static_cast<double>(w);
+            sumWLog += static_cast<double>(w * std::log(std::max(y, 1.0e-20f)));
+        }
+    }
+    if (!(sumW > 0.0)) return 1.0f; // black pair
+    const float scale = kExposureRefLuma * static_cast<float>(std::exp(-sumWLog / sumW));
+    return std::clamp(scale, 1.0f / kMaxExposureScale, kMaxExposureScale);
+}
+
 SceneCutStats detectSceneCutCpu(const LumaPyramid& pyr0,
                                 const LumaPyramid& pyr1,
                                 std::span<const Float2> mv0To1,
@@ -192,10 +208,13 @@ SceneCutStats detectSceneCutCpu(const LumaPyramid& pyr0,
     st.mvDivergence = static_cast<float>(divergentCount) * static_cast<float>(invN);
     st.maxFlowMagPx = maxMag;
 
+    // The luma statistics are reported as measured; the thresholds apply at the reference exposure.
+    st.exposureScale = computeExposureScale(pyr0, pyr1);
+    const float e = st.exposureScale;
     st.isSceneCut =
-        (st.meanLumaDiff > cfg.meanLumaDiffThresh) ||
-        (st.warpedLumaSad > cfg.warpedLumaSadThresh) ||
-        (st.rawLumaSad > cfg.rawLumaSadThresh && st.mvDivergence > cfg.mvDivergenceThresh);
+        (st.meanLumaDiff * e > cfg.meanLumaDiffThresh) ||
+        (st.warpedLumaSad * e > cfg.warpedLumaSadThresh) ||
+        (st.rawLumaSad * e > cfg.rawLumaSadThresh && st.mvDivergence > cfg.mvDivergenceThresh);
 
     return st;
 }

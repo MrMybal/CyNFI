@@ -4,7 +4,7 @@ title: Compiler et intégrer
 description: Configurer CPU ou Vulkan et choisir les cibles CMake.
 section: Premiers pas
 order: 1
-sourceRevision: 2
+sourceRevision: 3
 parent: overview
 ---
 
@@ -36,7 +36,7 @@ ctest --preset cpu-release
 cmake --preset vk-release -DCYNNL_DIR=../CyNNL
 cmake --build --preset vk-release --parallel
 ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation
-./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi
+./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --width 256 --height 144 --scales 1,2,4 --seqs 12 --val-seqs 1 --epochs 180 --lr 0.002 --out build/model.cynfi
 ```
 
 L’exécution nécessite Vulkan 1.3 et les fonctions utilisées par le backend choisi. CyNNL résout les dépendances Slang et Vulkan. `--validation` nécessite également la couche de validation Khronos. La compilation CI sans GPU ne démontre pas la compatibilité matérielle à l’exécution.

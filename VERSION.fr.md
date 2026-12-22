@@ -2,6 +2,27 @@
 
 Distribution des sources. Aucun statut Alpha, Beta ou Stable n’est établi, et aucun téléchargement d’application précompilée n’est fourni ici.
 
+## Changements depuis la 0.2.0 (non publiés)
+
+Rendu :
+
+- Normalisation de l’exposition : les seuils de changement de scène, la mise en correspondance photométrique et les entrées du réseau ne dépendent plus de l’exposition ni de l’unité des couleurs. Les couleurs de sortie ne sont jamais remises à l’échelle. Voir [Exposition](Documentation/Documentation.html#/fr/pipeline#exposure).
+- Entraînement multi-résolution : `NfiTrainConfig::resolutionScales`, `cynfi-train --scales 1,2,4`. Les envois au GPU restent courts pendant l’entraînement : les grandes images ne dépassent pas le délai GPU du système.
+- `OpticalFlowConfig::refineEngineMotionVectors` (`true` par défaut, comportement inchangé) : `false` garde les vecteurs du moteur quand les deux sens sont fournis et évite la recherche photométrique.
+
+Vitesse (RTX 3090, 1080p, `Balanced`, backend `Auto` : 7,0 ms par image générée avant, 2,1 ms maintenant) :
+
+- Mélange CoopVec spécialisé par largeur cachée : compilation des pipelines plus courte et évaluation plus rapide.
+- Résolution et collecte de la reprojection fusionnées en une passe, sans les tampons intermédiaires par pixel ; le mélange lit ses voisinages de visibilité et de profondeur dans les couleurs reprojetées.
+- La recherche photométrique précharge sa fenêtre, sur CPU et GPU.
+
+À vérifier lors d’une mise à jour :
+
+- `VkNfiSession::kSceneCutStatsBytes` vaut 36 (au lieu de 32) et `CynfiSceneCutGpuResult` se termine par `exposureScale`.
+- Le quatrième canal de `lastWarp0Buffer()` / `lastWarp1Buffer()` n’est plus un alpha : visibilité analytique, et profondeur visible (-1 pour un trou).
+- 20 programmes SPIR-V : `warp_resolve_win` n’existe plus. Un hôte qui distribue le SPIR-V doit tout recompiler.
+- Un fichier `.cynfi` enregistré avec `refineEngineMotionVectors = false` est refusé par les versions précédentes ; tous les autres fichiers sont inchangés. Les modèles existants se chargent et fonctionnent sans réentraînement.
+
 ## Changements de la 0.2.0
 
 - Nécessite CyNNL **0.4.x** (`4b3812b`) ; CyNNL 0.3 n’est plus accepté.

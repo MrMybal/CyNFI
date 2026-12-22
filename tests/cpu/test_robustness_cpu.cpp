@@ -156,8 +156,10 @@ TEST_CASE("Forged .cynfi files are rejected without out-of-bounds reads") {
             resealCrc(c);
             return c;
         };
+        const uint32_t badFlags = 4u; // offset 28: bit 0 and bit 1 are defined
+        CHECK(!cynfi::deserializeCynfiModel(withConf(28, &badFlags, 4)).ok());
         const uint32_t badBool = 2u;
-        CHECK(!cynfi::deserializeCynfiModel(withConf(28, &badBool, 4)).ok());
+        CHECK(!cynfi::deserializeCynfiModel(withConf(56, &badBool, 4)).ok());
         const float nan = std::numeric_limits<float>::quiet_NaN();
         CHECK(!cynfi::deserializeCynfiModel(withConf(4, &nan, 4)).ok());
         const int32_t radius = 1000;

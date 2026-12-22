@@ -45,9 +45,9 @@ public bool cynfiBlendSceneCutOrGuardrail(uint idx) {
 // 32-dim features of pixel (x, y) into inVec[0, 32) (network input) + the 3x3 blend context.
 public void cynfiBlendExtract(uint x, uint y, out float inVec[CYNNL_MAX_HIDDEN], out CynfiBlendContext ctx) {
     float feat[32];
-    cynfiExtractFeaturesAndContext(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
-                                   pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps, 0.0, 0.0,
-                                   feat, ctx);
+    cynfiExtractFeaturesAndContext<true>(gWarp0, gWarp1, gAux, pc.width, pc.height, x, y,
+                                         pc.tOrDt, pc.isExtrap, pc.depthOcclusionEps, 0.0, 0.0,
+                                         gSceneCut[0].exposureScale, feat, ctx);
     [ForceUnroll]
     for (uint i = 0u; i < 32u; ++i) {
         inVec[i] = feat[i];

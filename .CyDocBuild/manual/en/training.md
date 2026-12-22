@@ -4,7 +4,7 @@ title: Train and evaluate
 description: Train a model with held-out sequences and interpret the results.
 section: Workflows
 order: 5
-revision: 2
+revision: 3
 parent: overview
 ---
 
@@ -29,9 +29,20 @@ For Vulkan training, use the `vk-release` executable and `--backend gpu`; `--dev
 | `--seqs` | `6` | Training sequences |
 | `--val-seqs` | `2` | Held-out sequences; zero disables held-out evaluation |
 | `--width`, `--height` | `256`, `144` | Synthetic image dimensions |
+| `--scales` | `1` | Resolution multiples, e.g. `1,2,4`: sequence *s* uses scale *s* modulo the count |
 | `--lr` | `0.004` | Adam learning rate, finite and positive |
 | `--device` | `-1` | Automatic GPU selection or a nonnegative index |
 | `--out` | `cynfi_model.cynfi` | Output model file |
+
+## Cover the target resolutions {#resolutions}
+
+The network only sees a few pixels around the output pixel. A model trained at 256×144 alone loses quality at 1080p. Mix resolutions with `--scales`, with enough sequences for each one and enough epochs:
+
+```sh
+./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --width 256 --height 144 --scales 1,2,4 --seqs 12 --val-seqs 1 --epochs 180 --lr 0.002 --out build/model.cynfi
+```
+
+This takes several minutes on a desktop GPU and keeps the samples in RAM (about 3 GB here; adding a 1080p scale takes much more). Every held-out window is evaluated at each scale. Exposure needs no such mix: network inputs are already [exposure-normalized](doc:pipeline#exposure).
 
 ## Understand the result {#evaluation}
 

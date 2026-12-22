@@ -34,11 +34,12 @@ Start with the analytical CPU backend, then load trained `.cynfi` models or inte
 ## Features
 
 - Scene cut detection, hybrid geometric/photometric flow and bidirectional consistency checks.
+- Results independent of the exposure and the units of the input colors.
 - Deterministic closest-depth splatting, bilinear gathering and depth-aware hole refinement.
 - Neural visibility and normalized 3×3 kernels, with an analytical fallback.
 - `Tiny` (2×16), `Balanced` (2×32) and `Ultra` (3×64) presets; 32 inputs and 10 outputs.
 - CPU FP32, FP16 and DP4a paths; optional Vulkan FP16, DP4a, cooperative matrix and cooperative vector paths, depending on the device.
-- Separate straight or premultiplied HUD composition, CPU/GPU training and versioned model packages.
+- Separate straight or premultiplied HUD composition, multi-resolution CPU/GPU training and versioned model packages.
 - Searchable English/French HTML manual, readable from local files, generated with **CyDoc 0.2.0**.
 
 ---
@@ -76,7 +77,7 @@ On Windows, run these commands from an x64 Visual Studio developer shell. To rep
 cmake --preset vk-release -DCYNNL_DIR=../CyNNL
 cmake --build --preset vk-release --parallel
 ./build/vk-release/tests/vulkan/cynfi-tests-vulkan --validation
-./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --epochs 35 --seqs 6 --val-seqs 2 --width 256 --height 144 --out build/model.cynfi
+./build/vk-release/cynfi-train --backend gpu --mode both --preset balanced --width 256 --height 144 --scales 1,2,4 --seqs 12 --val-seqs 1 --epochs 180 --lr 0.002 --out build/model.cynfi
 ```
 
 Windows executables use the `.exe` suffix. The validation command needs the Khronos validation layer. For CPU training, use `./build/cpu-release/cynfi-train --backend cpu` with the same model options.

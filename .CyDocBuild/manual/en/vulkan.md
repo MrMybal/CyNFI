@@ -4,7 +4,7 @@ title: Vulkan integration
 description: Record synthesis into host-owned command buffers.
 section: Integration
 order: 4
-revision: 2
+revision: 3
 parent: pipeline
 ---
 
@@ -28,8 +28,8 @@ When `maxFramesInFlight > 0`, call `beginFrame(slot)` only after the previous GP
 
 ## Backends and timing {#backends}
 
-`Auto`, `Analytical`, `GpuFp16`, `GpuDp4a`, `GpuCoopMat` and `GpuCoopVec` are GPU-session choices. Support varies by device. FP16/DP4a/CoopVec use CyNNL's inline inference bindings; CoopMat uses a CyNFI cooperative-matrix kernel. Check creation/setBackend status and `activeBackend()` rather than assuming a requested path was selected.
+`Auto`, `Analytical`, `GpuFp16`, `GpuDp4a`, `GpuCoopMat` and `GpuCoopVec` are GPU-session choices. Support varies by device. FP16/DP4a/CoopVec use CyNNL's inline inference bindings; CoopMat uses a CyNFI cooperative-matrix kernel. Check creation/setBackend status and `activeBackend()` rather than assuming a requested path was selected. CoopVec requires a network with an identity encoding, which every preset has; the driver takes a few seconds to compile it the first time, so keep a pipeline cache between runs.
 
-`VkStageTimestampSlots` reserves eight timestamps: flow, warp, blend and UI each use two slots. Read results after the work completes. Scene-cut statistics are read with `recordSceneCutStatsReadback(cmd, dst)` then `decodeSceneCutStats()` once the work has completed.
+`VkStageTimestampSlots` reserves eight timestamps: flow, warp, blend and UI each use two slots. Read results after the work completes. Scene-cut statistics are read with `recordSceneCutStatsReadback(cmd, dst)` then `decodeSceneCutStats()` once the work has completed. `lastWarp0Buffer()` and `lastWarp1Buffer()` are diagnostics whose fourth channel is not alpha: it holds the analytical visibility and the visible depth (-1 for a hole).
 
 Run the Vulkan test executable with `--validation` on your target GPU. A successful shader build does not verify driver behavior or application synchronization.

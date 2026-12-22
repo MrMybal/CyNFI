@@ -4,7 +4,7 @@ title: Entrées et pipeline
 description: Fournir des couleurs, profondeurs, mouvements et HUD cohérents.
 section: Intégration
 order: 2
-sourceRevision: 1
+sourceRevision: 2
 parent: overview
 ---
 
@@ -23,10 +23,14 @@ Utilisez les mêmes coordonnées et dimensions pour les deux images et les entr�
 
 Les vecteurs NaN/Inf deviennent nuls ; les vecteurs finis sont bornés à ±8192 pixels. Les couleurs des caractéristiques sont limitées à ±65000 pour protéger le calcul FP16. Une sortie neuronale non finie déclenche le mélange analytique pour ce pixel. Les fractions doivent être finies et sont bornées à [0,1] en interpolation ou [0,1.5] en extrapolation. Ces protections ne corrigent pas des conventions d’entrée incohérentes.
 
+## Exposition {#exposure}
+
+Les couleurs sont linéaires, dans n’importe quelle exposition ou unité. Chaque paire d’images reçoit une échelle, calculée sur la luminance au 1/16 des deux images (`SceneCutStats::exposureScale`), qui la ramène à un niveau de référence. Les seuils de changement de scène, les coûts de mise en correspondance photométrique et les couleurs lues par le réseau utilisent cette échelle. Les couleurs de sortie ne sont jamais remises à l’échelle : multiplier les deux entrées par un facteur multiplie la sortie par ce même facteur. Les deux images d’une paire doivent avoir la même exposition.
+
 ## Étapes de traitement {#stages}
 
 1. Construire une pyramide de luminance et détecter les changements de scène. Le repli sélectionne une image de référence au lieu de mélanger des scènes sans rapport.
-2. Associer mouvement du moteur et correction photométrique de 1/16 à 1/8, 1/4 puis pleine résolution, puis contrôler la cohérence bidirectionnelle.
+2. Associer mouvement du moteur et correction photométrique de 1/16 à 1/8, 1/4 puis pleine résolution, puis contrôler la cohérence bidirectionnelle. Quand le moteur fournit les vecteurs de mouvement dans les deux sens, `OpticalFlowConfig::refineEngineMotionVectors = false` évite la recherche photométrique : c’est beaucoup moins coûteux, mais les ombres et reflets mobiles suivent alors la géométrie.
 3. Reprojeter en privilégiant la profondeur la plus proche. La clé profondeur/erreur gagne d’abord, puis le plus petit indice source départage les égalités, ce qui rend le résultat déterministe. Collecter les échantillons par interpolation bilinéaire.
 4. Estimer la visibilité et un noyau de correction 3×3 normalisé guidé par la profondeur, avec un réseau entraîné ou des poids analytiques.
 5. Composer la surcouche UI séparée.

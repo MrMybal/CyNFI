@@ -1,8 +1,14 @@
 // Copyright (c) 2026 CyNFI Contributors
 // SPDX-License-Identifier: MIT
 //
-// Fused single-pass NeuralBlendAndInpaint with CyNNL 0.3's inline VK_NV_cooperative_vector evaluator
-// (cynnlEvalInlineCoopVec: hidden widths 16/32/64/128, up to 64 outputs, row-major or optimal layout).
+// Fused single-pass NeuralBlendAndInpaint with CyNNL's VK_NV_cooperative_vector MLP evaluator
+// (cynnlMlpEvalCoopVecOut: hidden widths 16/32/64/128, row-major or optimal layout).
+//
+// The MLP is called with literal dimensions: 32 inputs, 10 outputs padded to 16. The generic inline
+// evaluator (cynnlEvalInlineCoopVec) reads them from the descriptor, so every combination of padded
+// input, hidden and output width ends up in the program: 7 MB of SPIR-V, minutes of slangc and
+// driver compilation, and a kernel about 4 times slower (RTX 3090). It also runs CyNNL's encoder, which
+// CyNFI does not need: the session only selects this kernel for networks with an identity encoding.
 
 module neural_blend_coopvec;
 
@@ -21,12 +27,18 @@ import neural_blend_common;
 [[vk::binding(12, 0)]] ByteAddressBuffer                        gCoopWeights;
 [[vk::binding(13, 0)]] ByteAddressBuffer                        gCoopBiases;
 
-// Hidden width and output dimension fixed at pipeline creation (specialization constants 0 and 1;
-// 0 = read them from the descriptor). cynnlEvalInlineCoopVec selects one of 16 template variants
-// (hidden 16/32/64/128 x padded output 16/32/48/64) at run time: without specialization the NVIDIA
-// driver compiles all 16 CoopVec MLPs and pipeline creation takes minutes.
-[vk::constant_id(0)] const uint kCynfiSpecHiddenWidth = 0u;
-[vk::constant_id(1)] const uint kCynfiSpecOutputDim = 0u;
+// Hidden width fixed at pipeline creation: 16, 32, 64 or 128.
+[vk::constant_id(0)] const uint kCynfiSpecHiddenWidth = 32u;
+
+static const uint kPaddedInputs  = 32u; // CYNFI_FEATURE_DIM, already a multiple of 16
+static const int  kPaddedOutputs = 16;  // CYNFI_OUTPUT_DIM rounded up to a multiple of 16
+
+CoopVec<half, kPaddedOutputs> evalMlp<let kHidden : int>(CynnlInlineEvalDesc desc, float inVec[CYNNL_MAX_HIDDEN]) {
+    // CyNFI networks have networkCount == 1: every per-network offset is 0.
+    return cynnlMlpEvalCoopVecOut<kHidden, kPaddedOutputs>(
+        inVec, kPaddedInputs, desc.numLayers, 0u, 0u, 0u, (desc.coopVecOptimalLayout != 0u),
+        gCoopLayers, gCoopWeights, gCoopBiases, cynnlInlineActivationParams(desc));
+}
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -43,15 +55,21 @@ public void mainBlendInlineCoopVec(uint3 tid : SV_DispatchThreadID) {
     cynfiBlendExtract(x, y, inVec, ctx);
 
     CynnlInlineEvalDesc desc = gDesc[0];
-    if (kCynfiSpecHiddenWidth != 0u) {
-        desc.hiddenWidth = kCynfiSpecHiddenWidth;
-    }
-    if (kCynfiSpecOutputDim != 0u) {
-        desc.outputDim = kCynfiSpecOutputDim;
+    CoopVec<half, kPaddedOutputs> logits;
+    if (kCynfiSpecHiddenWidth == 16u) {
+        logits = evalMlp<16>(desc, inVec);
+    } else if (kCynfiSpecHiddenWidth == 32u) {
+        logits = evalMlp<32>(desc, inVec);
+    } else if (kCynfiSpecHiddenWidth == 64u) {
+        logits = evalMlp<64>(desc, inVec);
+    } else {
+        logits = evalMlp<128>(desc, inVec);
     }
     float outVec[CYNNL_MAX_HIDDEN];
-    cynnlEvalInlineCoopVec(desc, pc.networkId, gSlices, gGridLevels, gEncParamsFp16,
-                           gCoopLayers, gCoopWeights, gCoopBiases, inVec, outVec);
+    [ForceUnroll]
+    for (int o = 0; o < int(CYNFI_OUTPUT_DIM); ++o) {
+        outVec[o] = float(logits[o]);
+    }
 
     gOutColor[idx] = cynfiBlendEpilogue(ctx, outVec);
 }

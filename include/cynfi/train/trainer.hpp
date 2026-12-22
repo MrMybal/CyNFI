@@ -28,6 +28,11 @@ struct NfiTrainConfig {
 
     uint32_t trainWidth      = 192;
     uint32_t trainHeight     = 108;
+    // Frame sizes to train on, as multiples of trainWidth x trainHeight: sequence s uses scale
+    // s % size(), every held-out window is evaluated at each scale. The network looks at a few pixels
+    // around the output pixel, so what it learns at one resolution does not transfer to a much higher
+    // one: cover the resolutions the model will run at.
+    std::vector<float> resolutionScales = {1.0f};
     uint32_t numSequences    = 6;     // Distinct animated time windows (I0, I1, GT)
     uint32_t numValidationSequences = 2; // Held-out windows (never trained on) used for the reported metrics
     uint32_t epochs          = 12;    // Passes over dataset
@@ -65,6 +70,13 @@ struct NfiTrainReport {
     uint32_t       validationSamples = 0; // 0 => the eval fields above fall back to the training set
     double         elapsedSec     = 0.0;
 };
+
+// Frame size of a resolution scale (rounded, at least 1x1).
+struct NfiTrainFrameSize {
+    uint32_t width  = 0;
+    uint32_t height = 0;
+};
+[[nodiscard]] NfiTrainFrameSize scaledTrainFrameSize(const NfiTrainConfig& cfg, float scale) noexcept;
 
 // Build a synthetic 3D training dataset covering X2/X3/X4 fractions (0.25, 0.33, 0.5, 0.67, 0.75)
 [[nodiscard]] std::vector<NfiTrainSample> buildSyntheticTrainDataset(const NfiTrainConfig& cfg);

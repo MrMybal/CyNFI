@@ -22,6 +22,7 @@ struct HybridFlowResult {
     std::vector<float>  fbErr1;   // Forward-backward consistency error at frame 1 (pixels)
     std::vector<float>  photoWeight0; // [0,1] how much photometric flow overrode MV at frame 0
     std::vector<float>  photoWeight1; // [0,1] how much photometric flow overrode MV at frame 1
+    float exposureScale = 1.0f;       // computeExposureScale of the pair (copied to WarpResult)
     float maxFlowMagPx = 0.0f;        // max over pixels of max(|F01|, |F10|) (extrapolation guardrail)
 
     // Reusable working buffers (pyramid flows, sanitized MVs, gate copies). Unspecified between calls.

@@ -87,7 +87,6 @@ sont séparées.
 | `warp_clear.spv` | `warp_z.slang` | `mainWarpClear` | `spirv_1_5` | — | requis |
 | `warp_splat_key.spv` | `warp_z.slang` | `mainWarpSplatKey` | `spirv_1_5` | — | requis |
 | `warp_splat_index.spv` | `warp_z.slang` | `mainWarpSplatIndex` | `spirv_1_5` | — | requis |
-| `warp_resolve_win.spv` | `warp_z.slang` | `mainWarpResolveWin` | `spirv_1_5` | — | requis |
 | `warp_gather.spv` | `warp_z.slang` | `mainWarpGather` | `spirv_1_5` | — | requis |
 | `blend_analytical.spv` | `neural_blend_inline.slang` | `mainBlendAnalytical` | `spirv_1_5` | — | requis |
 | `blend_inline_fp16.spv` | `neural_blend_inline.slang` | `mainBlendInlineFp16` | `spirv_1_5` | — | requis (chemin commun) |
@@ -101,9 +100,9 @@ sont séparées.
 
 Usage : sans SPIR-V embarqué, un programme **requis** absent fait échouer `VkNfiSession::create` ;
 un programme **entraînement** absent la fait échouer quand `enableTraining` est posé ; un programme
-**facultatif** absent coupe ce chemin de mélange (`activeBackend()` le dit). Le chemin CoopVec de
-NVIDIA (`blend_inline_coopvec`) fait compiler longtemps le pilote la première fois : donner un cache
-de pipelines (`ExternalVkContext::pipelineCache`) gardé d'une exécution à l'autre.
+**facultatif** absent coupe ce chemin de mélange (`activeBackend()` le dit). Le pilote NVIDIA met
+quelques secondes à compiler le chemin CoopVec (`blend_inline_coopvec`) la première fois : donner un
+cache de pipelines (`ExternalVkContext::pipelineCache`) gardé d'une exécution à l'autre.
 
 Slang signale `E39001` (liaisons explicites qui se chevauchent) pour les fichiers qui regroupent
 plusieurs points d'entrée (`hybrid_flow.slang`, `warp_z.slang`, `luma_pyramid.slang`…) : chaque

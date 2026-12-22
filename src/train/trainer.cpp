@@ -141,25 +141,51 @@ constexpr float kSeqStart     = 0.25f;
 constexpr float kSeqStride    = 0.55f;
 constexpr float kValidationGap = 2.0f + 0.13f;
 
+// Status of the frame sizes a training configuration asks for.
+Status validateTrainFrameSizes(const NfiTrainConfig& cfg) {
+    constexpr uint32_t kMaxSide = 16384u;
+    if (cfg.trainWidth == 0u || cfg.trainHeight == 0u || cfg.trainWidth > kMaxSide || cfg.trainHeight > kMaxSide) {
+        return Status::error(StatusCode::InvalidArgument, "trainWidth / trainHeight must be in [1, 16384]");
+    }
+    if (cfg.resolutionScales.empty()) {
+        return Status::error(StatusCode::InvalidArgument, "resolutionScales must hold at least one scale");
+    }
+    for (float s : cfg.resolutionScales) {
+        if (!std::isfinite(s) || !(s > 0.0f) ||
+            static_cast<double>(std::max(cfg.trainWidth, cfg.trainHeight)) * static_cast<double>(s) >
+                static_cast<double>(kMaxSide)) {
+            return Status::error(StatusCode::InvalidArgument,
+                                 "resolutionScales must be finite, > 0 and keep both sides within 16384 pixels");
+        }
+    }
+    return Status::success();
+}
+
+// everyScale: each window at every resolution scale, otherwise window k at scale k % n only.
 std::vector<NfiTrainSample> buildSyntheticDatasetWindows(const NfiTrainConfig& cfg,
-                                                         float firstT0, uint32_t windowCount) {
+                                                         float firstT0, uint32_t windowCount,
+                                                         bool everyScale) {
     std::vector<NfiTrainSample> dataset;
+    if (!validateTrainFrameSizes(cfg).ok()) return dataset;
     const std::array<float, 5> fracs = {0.25f, 1.0f / 3.0f, 0.5f, 2.0f / 3.0f, 0.75f};
 
     SyntheticSceneConfig sc{};
-    sc.width = cfg.trainWidth;
-    sc.height = cfg.trainHeight;
     sc.frameDt = 1.0f;
     sc.includeHud = false;
 
-    const uint32_t seqCount = windowCount;
+    const uint32_t scaleCount = static_cast<uint32_t>(cfg.resolutionScales.size());
+    const uint32_t seqCount = everyScale ? windowCount * scaleCount : windowCount;
     dataset.reserve(static_cast<size_t>(seqCount) * fracs.size());
 
     LumaPyramid pyr0{}, pyr1{};
     HybridFlowResult flow{};
 
     for (uint32_t seq = 0; seq < seqCount; ++seq) {
-        const float t0 = firstT0 + static_cast<float>(seq) * kSeqStride;
+        const uint32_t window = everyScale ? seq / scaleCount : seq;
+        const NfiTrainFrameSize size = scaledTrainFrameSize(cfg, cfg.resolutionScales[seq % scaleCount]);
+        sc.width = size.width;
+        sc.height = size.height;
+        const float t0 = firstT0 + static_cast<float>(window) * kSeqStride;
         const float t1 = t0 + sc.frameDt;
 
         const SyntheticFrameData f0 = renderSyntheticScene3D(t0, sc);
@@ -205,20 +231,28 @@ std::vector<NfiTrainSample> buildSyntheticDatasetWindows(const NfiTrainConfig& c
 
 } // namespace
 
+NfiTrainFrameSize scaledTrainFrameSize(const NfiTrainConfig& cfg, float scale) noexcept {
+    const auto side = [scale](uint32_t v) {
+        return std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(v) * static_cast<double>(scale))));
+    };
+    return {side(cfg.trainWidth), side(cfg.trainHeight)};
+}
+
 std::vector<NfiTrainSample> buildSyntheticTrainDataset(const NfiTrainConfig& cfg) {
-    return buildSyntheticDatasetWindows(cfg, kSeqStart, std::max(1u, cfg.numSequences));
+    return buildSyntheticDatasetWindows(cfg, kSeqStart, std::max(1u, cfg.numSequences), false);
 }
 
 std::vector<NfiTrainSample> buildSyntheticValidationDataset(const NfiTrainConfig& cfg) {
     if (cfg.numValidationSequences == 0u) return {};
     const uint32_t trainCount = std::max(1u, cfg.numSequences);
     const float firstT0 = kSeqStart + static_cast<float>(trainCount - 1u) * kSeqStride + kValidationGap;
-    return buildSyntheticDatasetWindows(cfg, firstT0, cfg.numValidationSequences);
+    return buildSyntheticDatasetWindows(cfg, firstT0, cfg.numValidationSequences, true);
 }
 
 Result<std::pair<cynnl::CpuNetwork, NfiTrainReport>> trainNfiModel(const NfiTrainConfig& cfg) {
     const auto tStart = std::chrono::steady_clock::now();
 
+    if (auto st = validateTrainFrameSizes(cfg); !st.ok()) return st;
     auto dataset = buildSyntheticTrainDataset(cfg);
     if (dataset.empty()) {
         return Status::error(StatusCode::InvalidArgument, "Empty training dataset");
@@ -262,31 +296,36 @@ Result<std::pair<cynnl::CpuNetwork, NfiTrainReport>> trainNfiModel(const NfiTrai
     rep.usedBackend = TrainBackend::Cpu;
     rep.deviceName  = "CPU (C++20)";
 
-    const uint32_t W = cfg.trainWidth;
-    const uint32_t H = cfg.trainHeight;
-    const uint32_t N = W * H;
+    // Samples can have different sizes (resolutionScales): the scratch buffers fit the largest one.
+    const auto pixelCount = [](const NfiTrainSample& s) { return static_cast<size_t>(s.warp.width) * s.warp.height; };
+    size_t maxPixels = 0;
+    size_t totalPixels = 0;
+    for (const auto& s : dataset) {
+        maxPixels = std::max(maxPixels, pixelCount(s));
+        totalPixels += pixelCount(s);
+    }
 
     // Features and blend contexts depend only on the warp, never on the MLP weights: extract both
     // once per sample. Contexts are cached while they fit in kContextCacheBudget, otherwise they
     // are rebuilt at every step (same result, more time).
     constexpr size_t kContextCacheBudget = size_t{1} << 30; // 1 GiB
     const bool cacheContexts =
-        dataset.size() * static_cast<size_t>(N) * sizeof(PixelBlendContext) <= kContextCacheBudget;
+        totalPixels * sizeof(PixelBlendContext) <= kContextCacheBudget;
     std::vector<std::vector<float>> allFeatures(dataset.size());
     std::vector<std::vector<PixelBlendContext>> allContexts(cacheContexts ? dataset.size() : 0u);
-    std::vector<PixelBlendContext> stepContexts(cacheContexts ? 0u : N);
+    std::vector<PixelBlendContext> stepContexts(cacheContexts ? 0u : maxPixels);
     for (size_t si = 0; si < dataset.size(); ++si) {
-        allFeatures[si].resize(static_cast<size_t>(N) * kNfiFeatureDim);
+        const size_t N = pixelCount(dataset[si]);
+        allFeatures[si].resize(N * kNfiFeatureDim);
         std::span<PixelBlendContext> ctxOut = cacheContexts
             ? std::span<PixelBlendContext>((allContexts[si] = std::vector<PixelBlendContext>(N)))
-            : std::span<PixelBlendContext>(stepContexts);
+            : std::span<PixelBlendContext>(stepContexts).first(N);
         extractFrameBlendContexts(dataset[si].warp, dataset[si].fraction, dataset[si].mode,
                                   cfg.pipeline.warp, cfg.loss, ctxOut, allFeatures[si]);
     }
 
-    std::vector<float> logits(static_cast<size_t>(N) * kNfiOutputDim);
-    std::vector<float> outGrad(static_cast<size_t>(N) * kNfiOutputDim);
-    const float gradScale = 1.0f / static_cast<float>(N); // mean loss: dL/dz = g / N
+    std::vector<float> logitsBuf(maxPixels * kNfiOutputDim);
+    std::vector<float> outGradBuf(maxPixels * kNfiOutputDim);
     std::vector<size_t> order(dataset.size());
     std::iota(order.begin(), order.end(), 0u);
     cynnl::Rng rng(cfg.seed);
@@ -301,6 +340,10 @@ Result<std::pair<cynnl::CpuNetwork, NfiTrainReport>> trainNfiModel(const NfiTrai
         double epLoss = 0.0;
         for (size_t si : order) {
             const auto& s = dataset[si];
+            const uint32_t N = static_cast<uint32_t>(pixelCount(s));
+            const std::span<float> logits  = std::span<float>(logitsBuf).first(static_cast<size_t>(N) * kNfiOutputDim);
+            const std::span<float> outGrad = std::span<float>(outGradBuf).first(static_cast<size_t>(N) * kNfiOutputDim);
+            const float gradScale = 1.0f / static_cast<float>(N); // mean loss: dL/dz = g / N
             // Forward with the master weights (useEmaWeights = false): the gradient must be taken
             // at the parameters trainStepFromOutputGrad updates.
             net.infer(allFeatures[si], logits, N, false, cynnl::CpuPrecisionMode::Fp32, 0u);
@@ -308,10 +351,11 @@ Result<std::pair<cynnl::CpuNetwork, NfiTrainReport>> trainNfiModel(const NfiTrai
             if (cacheContexts) {
                 ctx = allContexts[si];
             } else {
-                extractFrameBlendContexts(s.warp, s.fraction, s.mode, cfg.pipeline.warp, cfg.loss, stepContexts);
-                ctx = stepContexts;
+                const auto stepCtx = std::span<PixelBlendContext>(stepContexts).first(N);
+                extractFrameBlendContexts(s.warp, s.fraction, s.mode, cfg.pipeline.warp, cfg.loss, stepCtx);
+                ctx = stepCtx;
             }
-            const auto lr = computeNfiOutputGradFromContextsCpu(ctx, W, H, logits, s.gtColor, cfg.loss, outGrad);
+            const auto lr = computeNfiOutputGradFromContextsCpu(ctx, s.warp.width, s.warp.height, logits, s.gtColor, cfg.loss, outGrad);
             epLoss += lr.totalLoss;
             auto stepRes = net.trainStepFromOutputGrad(allFeatures[si], outGrad, N, 0u, gradScale,
                                                        static_cast<float>(lr.totalLoss));

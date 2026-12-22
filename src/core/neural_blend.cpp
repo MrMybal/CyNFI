@@ -23,6 +23,14 @@ inline Float3 toFloat3(const Float4& c) noexcept {
     return {c.r, c.g, c.b};
 }
 
+// Exposure-normalised network input colour (cynfiFeatureColor in cynfi.slang).
+inline Float3 featureColor(const Float3& c, float exposureScale) noexcept {
+    const auto f = [exposureScale](float v) {
+        return std::clamp(v * exposureScale, -kMaxFeatureColor, kMaxFeatureColor);
+    };
+    return {f(c.x), f(c.y), f(c.z)};
+}
+
 inline float luma3(const Float3& c) noexcept {
     return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z;
 }
@@ -431,7 +439,7 @@ void extractPixelFeaturesAndContext(const WarpResult& warp,
     const float bgDepthGap = std::clamp((g2.maxDepth - g2.minDepth) * 10.0f, 0.0f, 1.0f);
     const float colorDiff = (std::fabs(outCtx.c1Safe.x - outCtx.c0Safe.x) +
                              std::fabs(outCtx.c1Safe.y - outCtx.c0Safe.y) +
-                             std::fabs(outCtx.c1Safe.z - outCtx.c0Safe.z)) * (1.0f / 3.0f);
+                             std::fabs(outCtx.c1Safe.z - outCtx.c0Safe.z)) * (1.0f / 3.0f) * warp.exposureScale;
     float impW = 1.0f;
     if (isHole || (v0 != v1) || bgDepthGap > 0.12f) {
         impW += lossCfg.disocclusionBoost;
@@ -446,15 +454,20 @@ void extractPixelFeaturesAndContext(const WarpResult& warp,
     const uint32_t by = std::min(y, warp.height - 1u - y);
     const float borderDist = std::clamp(static_cast<float>(std::min(bx, by)) * (1.0f / 32.0f), 0.0f, 1.0f);
 
-    outFeatures[0]  = outCtx.c0Safe.x;
-    outFeatures[1]  = outCtx.c0Safe.y;
-    outFeatures[2]  = outCtx.c0Safe.z;
-    outFeatures[3]  = outCtx.c1Safe.x;
-    outFeatures[4]  = outCtx.c1Safe.y;
-    outFeatures[5]  = outCtx.c1Safe.z;
-    outFeatures[6]  = outCtx.c1Safe.x - outCtx.c0Safe.x;
-    outFeatures[7]  = outCtx.c1Safe.y - outCtx.c0Safe.y;
-    outFeatures[8]  = outCtx.c1Safe.z - outCtx.c0Safe.z;
+    const Float3 f0  = featureColor(outCtx.c0Safe, warp.exposureScale);
+    const Float3 f1  = featureColor(outCtx.c1Safe, warp.exposureScale);
+    const Float3 fb2 = featureColor(bgFill2, warp.exposureScale);
+    const Float3 fb4 = featureColor(bgFill4, warp.exposureScale);
+
+    outFeatures[0]  = f0.x;
+    outFeatures[1]  = f0.y;
+    outFeatures[2]  = f0.z;
+    outFeatures[3]  = f1.x;
+    outFeatures[4]  = f1.y;
+    outFeatures[5]  = f1.z;
+    outFeatures[6]  = f1.x - f0.x;
+    outFeatures[7]  = f1.y - f0.y;
+    outFeatures[8]  = f1.z - f0.z;
     outFeatures[9]  = aux.depth0;
     outFeatures[10] = aux.depth1;
     outFeatures[11] = std::clamp((aux.depth0 - aux.depth1) * 10.0f, -1.0f, 1.0f);
@@ -466,15 +479,15 @@ void extractPixelFeaturesAndContext(const WarpResult& warp,
     outFeatures[17] = tOrDt;
     outFeatures[18] = (mode == GenerationMode::Extrapolation) ? 1.0f : 0.0f;
     outFeatures[19] = std::clamp(aux.flowMag * 0.05f, 0.0f, 1.0f);
-    outFeatures[20] = bgFill2.x;
-    outFeatures[21] = bgFill2.y;
-    outFeatures[22] = bgFill2.z;
+    outFeatures[20] = fb2.x;
+    outFeatures[21] = fb2.y;
+    outFeatures[22] = fb2.z;
     outFeatures[23] = g2.validFrac;
-    outFeatures[24] = bgFill4.x;
-    outFeatures[25] = bgFill4.y;
-    outFeatures[26] = bgFill4.z;
+    outFeatures[24] = fb4.x;
+    outFeatures[25] = fb4.y;
+    outFeatures[26] = fb4.z;
     outFeatures[27] = g4.validFrac;
-    outFeatures[28] = g2.lumaVar;
+    outFeatures[28] = std::min(g2.lumaVar * warp.exposureScale, kMaxFeatureColor);
     outFeatures[29] = bgDepthGap;
     outFeatures[30] = borderDist;
     outFeatures[31] = outCtx.analyticalVis;

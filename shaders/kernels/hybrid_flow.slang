@@ -60,9 +60,57 @@ LumaPatch3x3 loadLumaPatch3x3(StructuredBuffer<float> src, uint w, uint h, int x
     return p;
 }
 
+// 8x8 texels around a displaced 3x3 patch, resampled at its subpixel offset: the 7x7 bilinear samples
+// cover every candidate of a [-2, 2]^2 integer search, which then needs 64 reads instead of 864.
+struct LumaWindow7x7 {
+    float v[49];
+};
+
+LumaWindow7x7 loadLumaWindow7x7(StructuredBuffer<float> img, uint w, uint h, float cx, float cy) {
+    int bx = int(floor(cx));
+    int by = int(floor(cy));
+    float fx = cx - float(bx);
+    float fy = cy - float(by);
+    LumaWindow7x7 win;
+    float prevRow[7] = {};
+    [ForceUnroll]
+    for (int j = 0; j < 8; ++j) {
+        uint row = uint(clamp(by - 3 + j, 0, int(h) - 1)) * w;
+        float t[8];
+        [ForceUnroll]
+        for (int i = 0; i < 8; ++i) {
+            t[i] = img[row + uint(clamp(bx - 3 + i, 0, int(w) - 1))];
+        }
+        [ForceUnroll]
+        for (int i = 0; i < 7; ++i) {
+            float r = (1.0 - fx) * t[i] + fx * t[i + 1];
+            if (j > 0) {
+                win.v[(j - 1) * 7 + i] = (1.0 - fy) * prevRow[i] + fy * r;
+            }
+            prevRow[i] = r;
+        }
+    }
+    return win;
+}
+
+// SAD of the candidate at integer offset (ox, oy) from the window center, |ox|, |oy| <= 2.
+float windowSad3x3(LumaPatch3x3 srcPatch, LumaWindow7x7 win, int ox, int oy, float sadScale) {
+    float sad = 0.0;
+    [ForceUnroll]
+    for (int j = 0; j < 3; ++j) {
+        [ForceUnroll]
+        for (int i = 0; i < 3; ++i) {
+            sad += abs(srcPatch.v[j * 3 + i] - win.v[(oy + 2 + j) * 7 + (ox + 2 + i)]);
+        }
+    }
+    return sad * (1.0 / 9.0) * sadScale;
+}
+
 // Same arithmetic and summation order as the CPU patchSad3x3 (optical_flow.cpp).
+// sadScale = exposure scale of the frame pair: the regularization weights and thresholds the SAD is
+// compared with are tuned at CYNFI_EXPOSURE_REF_LUMA.
 float patchSad3x3Luma(LumaPatch3x3 srcPatch, StructuredBuffer<float> dst,
-                      uint w, uint h, int x, int y, float dx, float dy) {
+                      uint w, uint h, int x, int y, float dx, float dy, float sadScale) {
     float sad = 0.0;
     [ForceUnroll]
     for (int oy = -1; oy <= 1; ++oy) {
@@ -74,7 +122,7 @@ float patchSad3x3Luma(LumaPatch3x3 srcPatch, StructuredBuffer<float> dst,
             sad += abs(srcPatch.v[(oy + 1) * 3 + (ox + 1)] - b);
         }
     }
-    return sad * (1.0 / 9.0);
+    return sad * (1.0 / 9.0) * sadScale;
 }
 
 float3 sampleRgbBilinear(StructuredBuffer<float4> img, uint w, uint h, float x, float y) {
@@ -94,7 +142,7 @@ float3 sampleRgbBilinear(StructuredBuffer<float4> img, uint w, uint h, float x, 
 }
 
 float fullPatchSadCross5Rgb(StructuredBuffer<float4> src, StructuredBuffer<float4> dst,
-                            uint w, uint h, int x, int y, float dx, float dy) {
+                            uint w, uint h, int x, int y, float dx, float dy, float sadScale) {
     static const int kOx[5] = { 0, -1, 1, 0, 0 };
     static const int kOy[5] = { 0, 0, 0, -1, 1 };
     float sad = 0.0;
@@ -107,15 +155,15 @@ float fullPatchSadCross5Rgb(StructuredBuffer<float4> src, StructuredBuffer<float
         float3 d = abs(a - b);
         sad += (d.x + d.y + d.z) * (1.0 / 3.0);
     }
-    return sad * 0.2;
+    return sad * 0.2 * sadScale;
 }
 
 float fullCenterRgbDiffGpu(StructuredBuffer<float4> src, StructuredBuffer<float4> dst,
-                           uint w, uint h, int x, int y, float dx, float dy) {
+                           uint w, uint h, int x, int y, float dx, float dy, float sadScale) {
     float3 a = src[uint(y) * w + uint(x)].xyz;
     float3 b = sampleRgbBilinear(dst, w, h, float(x) + dx, float(y) + dy);
     float3 d = abs(a - b);
-    return (d.x + d.y + d.z) * (1.0 / 3.0);
+    return (d.x + d.y + d.z) * (1.0 / 3.0) * sadScale;
 }
 
 float sampleDepthNearest(StructuredBuffer<float> depth, uint w, uint h, float x, float y) {
@@ -155,6 +203,7 @@ ConstantBuffer<RefineLevelPC> pcLvl;
 [[vk::binding(2, 0)]] StructuredBuffer<float2>   gPrevFlow;
 [[vk::binding(3, 0)]] StructuredBuffer<float2>   gGeomMvFull;
 [[vk::binding(4, 0)]] RWStructuredBuffer<float2> gOutFlow;
+[[vk::binding(5, 0)]] StructuredBuffer<CynfiSceneCutGpuResult> gSceneCutLvl; // exposureScale
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -181,13 +230,14 @@ public void mainRefineFlowLevel(uint3 tid : SV_DispatchThreadID) {
         candCount = 3u;
     }
 
+    const float sadScale = gSceneCutLvl[0].exposureScale;
     const LumaPatch3x3 srcPatch = loadLumaPatch3x3(gSrcLuma, pcLvl.w, pcLvl.h, int(x), int(y));
 
     float2 bestCenter = cands[0];
     float bestCenterCost = 1e30;
     for (uint c = 0u; c < candCount; ++c) {
         float2 d = clamp(cands[c], -pcLvl.maxFlowLevel, pcLvl.maxFlowLevel);
-        float cost = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), d.x, d.y)
+        float cost = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), d.x, d.y, sadScale)
                    + pcLvl.smoothnessWeight * length(d);
         if (cost < bestCenterCost) {
             bestCenterCost = cost;
@@ -195,28 +245,48 @@ public void mainRefineFlowLevel(uint3 tid : SV_DispatchThreadID) {
         }
     }
 
+    // Integer search around the best center. Candidates longer than maxFlowLevel are skipped.
     float2 best = bestCenter;
     float bestCost = bestCenterCost;
-    for (int oy = -pcLvl.searchRadius; oy <= pcLvl.searchRadius; ++oy) {
-        for (int ox = -pcLvl.searchRadius; ox <= pcLvl.searchRadius; ++ox) {
-            if (ox == 0 && oy == 0) continue;
-            float2 d = clamp(bestCenter + float2(float(ox), float(oy)), -pcLvl.maxFlowLevel, pcLvl.maxFlowLevel);
-            float cost = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), d.x, d.y)
-                       + pcLvl.smoothnessWeight * length(d);
-            if (cost < bestCost) {
-                bestCost = cost;
-                best = d;
+    if (pcLvl.searchRadius == 2) {
+        const LumaWindow7x7 win = loadLumaWindow7x7(gDstLuma, pcLvl.w, pcLvl.h,
+                                                    float(x) + bestCenter.x, float(y) + bestCenter.y);
+        [ForceUnroll]
+        for (int oy = -2; oy <= 2; ++oy) {
+            [ForceUnroll]
+            for (int ox = -2; ox <= 2; ++ox) {
+                if (ox == 0 && oy == 0) continue;
+                float2 d = bestCenter + float2(float(ox), float(oy));
+                float cost = windowSad3x3(srcPatch, win, ox, oy, sadScale) + pcLvl.smoothnessWeight * length(d);
+                if (cost < bestCost && all(abs(d) <= pcLvl.maxFlowLevel)) {
+                    bestCost = cost;
+                    best = d;
+                }
+            }
+        }
+    } else {
+        for (int oy = -pcLvl.searchRadius; oy <= pcLvl.searchRadius; ++oy) {
+            for (int ox = -pcLvl.searchRadius; ox <= pcLvl.searchRadius; ++ox) {
+                if (ox == 0 && oy == 0) continue;
+                float2 d = bestCenter + float2(float(ox), float(oy));
+                if (any(abs(d) > pcLvl.maxFlowLevel)) continue;
+                float cost = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), d.x, d.y, sadScale)
+                           + pcLvl.smoothnessWeight * length(d);
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    best = d;
+                }
             }
         }
     }
 
     // Separable parabolic subpixel refinement around the integer-search winner (same as the CPU).
     float2 c = best;
-    float cMid = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x, c.y);
-    float cLm  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x - 0.5, c.y);
-    float cLp  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x + 0.5, c.y);
-    float cUm  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x, c.y - 0.5);
-    float cUp  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x, c.y + 0.5);
+    float cMid = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x, c.y, sadScale);
+    float cLm  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x - 0.5, c.y, sadScale);
+    float cLp  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x + 0.5, c.y, sadScale);
+    float cUm  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x, c.y - 0.5, sadScale);
+    float cUp  = patchSad3x3Luma(srcPatch, gDstLuma, pcLvl.w, pcLvl.h, int(x), int(y), c.x, c.y + 0.5, sadScale);
     float denX = cLm - 2.0 * cMid + cLp;
     if (denX > 1e-5) {
         float offX = clamp(0.25 * (cLm - cLp) / denX, -0.5, 0.5);
@@ -258,6 +328,7 @@ ConstantBuffer<HybridFusePC> pcFuse;
 [[vk::binding(5, 0)]] StructuredBuffer<float2>   gPyrFlow4;
 [[vk::binding(6, 0)]] RWStructuredBuffer<float2> gHybridOut;
 [[vk::binding(7, 0)]] RWStructuredBuffer<float>  gPhotoWeightOut;
+[[vk::binding(8, 0)]] StructuredBuffer<CynfiSceneCutGpuResult> gSceneCutFuse; // exposureScale
 
 float evalPhotoCand(uint x, uint y, float2 cand, float2 gmvCand, bool checkDepth, float zSrc) {
     float tx = float(x) + cand.x;
@@ -272,7 +343,8 @@ float evalPhotoCand(uint x, uint y, float2 cand, float2 gmvCand, bool checkDepth
         }
     }
     float reg = 0.003 * length(cand - gmvCand);
-    return fullPatchSadCross5Rgb(gColSrc, gColDst, pcFuse.width, pcFuse.height, int(x), int(y), cand.x, cand.y) + reg;
+    return fullPatchSadCross5Rgb(gColSrc, gColDst, pcFuse.width, pcFuse.height, int(x), int(y), cand.x, cand.y,
+                                 gSceneCutFuse[0].exposureScale) + reg;
 }
 
 float2 refinePhotometricGpu(uint x, uint y, float2 pyrCand, float2 gmvCand, bool checkDepth, float zSrc, out float outBestSad) {
@@ -316,10 +388,11 @@ public void mainHybridFlowFuse(uint3 tid : SV_DispatchThreadID) {
 
     if (pcFuse.hasGeomMv != 0u && pcFuse.enablePhotoRefine != 0u) {
         float2 gmv = cynfiSanitizeMv(gGeomMv[idx]);
+        float sadScale = gSceneCutFuse[0].exposureScale;
         float alpha = 0.0;
         float2 photoFlow = gmv;
         float cDiff = fullCenterRgbDiffGpu(gColSrc, gColDst, pcFuse.width, pcFuse.height,
-                                           int(x), int(y), gmv.x, gmv.y);
+                                           int(x), int(y), gmv.x, gmv.y, sadScale);
         if (cDiff > pcFuse.photoMargin * 0.7) {
             float zSrc = (pcFuse.hasDepth != 0u) ? gDepthSrc[idx] : 0.5;
             bool sameSurface = true;
@@ -332,7 +405,7 @@ public void mainHybridFlowFuse(uint3 tid : SV_DispatchThreadID) {
             }
             if (sameSurface) {
                 float sadGeom = fullPatchSadCross5Rgb(gColSrc, gColDst, pcFuse.width, pcFuse.height,
-                                                      int(x), int(y), gmv.x, gmv.y);
+                                                      int(x), int(y), gmv.x, gmv.y, sadScale);
                 if (sadGeom > pcFuse.photoMargin) {
                     float2 pyrCand = float2(0.0, 0.0);
                     if (runPhoto) {

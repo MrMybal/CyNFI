@@ -229,6 +229,7 @@ void splatBothStreams(const CpuFrameInputs& inputs,
 
     outWarp.width = W;
     outWarp.height = H;
+    outWarp.exposureScale = flow.exposureScale;
     forwardSplatAndGather(inputs.color0, hasDepth ? inputs.depth0 : std::span<const float>{}, disp0,
                           flow.fbErr0, flow.photoWeight0, W, H, sc.zKey, sc.winIdx,
                           outWarp.warp0, sc.d0, sc.v0, sc.fb0, sc.mag0, sc.pw0);

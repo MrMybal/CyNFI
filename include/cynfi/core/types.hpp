@@ -180,6 +180,11 @@ inline constexpr float kMaxMotionVectorPx = 8192.0f;
 // Feature/blend colors are clamped to this HDR ceiling (largest finite fp16 is 65504), so the
 // FP16/DP4a/CoopVec/CoopMat paths cannot overflow to Inf on bright HDR highlights.
 inline constexpr float kMaxFeatureColor = 65000.0f;
+// Exposure normalisation (computeExposureScale): the photometric thresholds and the network inputs are
+// tuned for frames at this luma level (the synthetic training scene's). Each frame pair is brought to it
+// by one scale, kept in [1 / kMaxExposureScale, kMaxExposureScale]. Output colours are never rescaled.
+inline constexpr float kExposureRefLuma  = 0.40f;
+inline constexpr float kMaxExposureScale = 1.0e4f;
 
 [[nodiscard]] inline Float2 sanitizeMotionVector(Float2 v) noexcept {
     const auto fix = [](float c) {
@@ -196,6 +201,8 @@ inline constexpr float kMaxFeatureColor = 65000.0f;
 // ---------------------------------------------------------------------------
 // Pipeline Configuration (serializable into .cynfi CONF section)
 // ---------------------------------------------------------------------------
+// The luma thresholds are relative to the exposure-normalised pair (see kExposureRefLuma), so they do
+// not depend on the units or the exposure of the host's colours.
 struct SceneCutConfig {
     float meanLumaDiffThresh  = 0.16f; // |mean(Y0) - mean(Y1)|
     float warpedLumaSadThresh = 0.14f; // mean(|Y0 - Y1(p + mv)|)
@@ -207,6 +214,10 @@ struct SceneCutConfig {
 
 struct OpticalFlowConfig {
     bool  enablePhotometricRefinement = true;
+    // false: when the engine supplies motion vectors in both directions, use them as they are. Much
+    // faster, but moving shadows and reflections then follow the geometry. Without engine vectors in
+    // both directions the photometric flow always runs.
+    bool  refineEngineMotionVectors   = true;
     int32_t searchRadiusCoarse        = 2;     // Search window [-r, +r]^2 at 1/16, 1/8, 1/4
     float photoMargin                 = 0.045f;// Photometric SAD improvement required over engine MV
     float smoothnessWeight            = 0.002f;// Small flow magnitude/regularization weight
@@ -231,6 +242,12 @@ inline constexpr int32_t kMaxSearchRadiusCoarse = 8;
 
 [[nodiscard]] inline bool isValidPreset(uint32_t preset) noexcept {
     return preset <= static_cast<uint32_t>(NfiPreset::Ultra);
+}
+
+// Whether engine motion vectors are refined photometrically (same rule on the CPU and the GPU).
+[[nodiscard]] inline bool refinesEngineMotionVectors(const OpticalFlowConfig& cfg, bool hasMv0To1,
+                                                     bool hasMv1To0) noexcept {
+    return cfg.enablePhotometricRefinement && (cfg.refineEngineMotionVectors || !hasMv0To1 || !hasMv1To0);
 }
 
 // Rejects configurations the CPU and GPU pipelines cannot run safely (NaN thresholds, a negative
