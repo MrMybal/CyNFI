@@ -801,16 +801,29 @@ TEST_CASE("Vulkan blend backends match the CPU for every preset and hidden width
     vkIn.color1 = bCol1.value().slice();
 
     struct Net { const char* name; cynnl::NetworkConfig cfg; };
+    // One subcase per network: each compiles its own pipelines (minutes with a cold driver cache), so
+    // `-sc=<name>` lets several processes share the work.
     std::vector<Net> nets;
-    nets.push_back({"Tiny 2x16", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Tiny, 11)});
-    nets.push_back({"Ultra 3x64", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Ultra, 12)});
-    nets.push_back({"2x128", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 13)});
-    nets.back().cfg.mlp.hiddenWidth = 128;
-    nets.push_back({"2x48", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 14)});
-    nets.back().cfg.mlp.hiddenWidth = 48;
-    // Not an identity encoding: the CoopVec kernel, which has no encoder, must not be selected.
-    nets.push_back({"triangle wave 2x32", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 15)});
-    nets.back().cfg.encoding = cynnl::EncodingConfig::makeTriangleWave(cynfi::kNfiFeatureDim, 1u);
+    SUBCASE("Tiny 2x16") {
+        nets.push_back({"Tiny 2x16", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Tiny, 11)});
+    }
+    SUBCASE("Ultra 3x64") {
+        nets.push_back({"Ultra 3x64", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Ultra, 12)});
+    }
+    SUBCASE("2x128") {
+        nets.push_back({"2x128", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 13)});
+        nets.back().cfg.mlp.hiddenWidth = 128;
+    }
+    SUBCASE("2x48") {
+        nets.push_back({"2x48", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 14)});
+        nets.back().cfg.mlp.hiddenWidth = 48;
+    }
+    SUBCASE("triangle wave 2x32") {
+        // Not an identity encoding: the CoopVec kernel, which has no encoder, must not be selected.
+        nets.push_back({"triangle wave 2x32", cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 15)});
+        nets.back().cfg.encoding = cynnl::EncodingConfig::makeTriangleWave(cynfi::kNfiFeatureDim, 1u);
+    }
+    REQUIRE(nets.size() == 1u);
 
     for (const auto& n : nets) {
         CAPTURE(n.name);
