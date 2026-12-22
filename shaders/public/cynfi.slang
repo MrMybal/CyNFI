@@ -34,6 +34,7 @@ public struct CynfiSceneCutGpuResult {
     public float maxFlowMagPx;
     public uint  isSceneCut;
     public float exposureScale; // colour * exposureScale = exposure-normalised colour (cynfiExposureScale)
+    public uint  unsafeFlowPixels; // pixels moving faster than the extrapolation guardrail's limit
 };
 
 public struct CynfiPixelBaseInfo {

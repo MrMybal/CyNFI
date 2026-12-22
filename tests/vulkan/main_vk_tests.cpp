@@ -179,6 +179,10 @@ cynfi::Result<std::vector<T>> downloadVecFromGpu(const TestDevice& dev,
     return out;
 }
 
+bool sameColors(std::span<const cynfi::Float4> a, std::span<const cynfi::Float4> b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(cynfi::Float4)) == 0);
+}
+
 double maxAbsColorDiff(std::span<const cynfi::Float4> a, std::span<const cynfi::Float4> b) {
     double m = 0.0;
     for (size_t i = 0; i < a.size(); ++i) {
@@ -876,6 +880,111 @@ TEST_CASE("Vulkan session working memory per pixel") {
     CHECK(perPixel < 107.0);
 }
 
+TEST_CASE("Vulkan CPU vs GPU parity: extrapolation guardrail") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+    const auto& caps = dev.ctx.capabilities();
+    auto netRes = cynnl::CpuNetwork::create(cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Tiny, 5));
+    REQUIRE(netRes.ok());
+
+    constexpr uint32_t H = 64;
+    struct Case {
+        const char* name;
+        uint32_t width;
+        float pan;          // motion of every pixel...
+        uint32_t oddPixels; // ...but the first ones of the frame,
+        float oddMotion;    // which move by this much
+        bool guard;
+    };
+    const Case cases[] = {
+        {"one corrupt vector", 1920, 4.0f, 1u, 5000.0f, false},
+        {"0.5 % of fast pixels", 1920, 4.0f, 1920u * H / 200u, 300.0f, false},
+        {"3 % of fast pixels", 1920, 4.0f, 1920u * H * 3u / 100u, 300.0f, true},
+        {"150 px at 1920", 1920, 150.0f, 0u, 0.0f, true},
+        {"150 px at 3840 (75 px at 1920)", 3840, 150.0f, 0u, 0.0f, false},
+        {"100 px at 1280 (150 px at 1920)", 1280, 100.0f, 0u, 0.0f, true},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(std::string(c.name));
+        const uint32_t W = c.width, N = W * H;
+        std::vector<cynfi::Float4> c0(N), c1(N);
+        for (uint32_t i = 0; i < N; ++i) {
+            const float x = static_cast<float>(i % W), y = static_cast<float>(i / W);
+            const auto l = [&](float u) { return 0.4f + 0.2f * std::sin(u * 0.21f) + 0.1f * std::sin(y * 0.17f + u * 0.05f); };
+            c0[i] = {l(x), l(x), l(x), 1.0f};
+            c1[i] = {l(x - c.pan), l(x - c.pan), l(x - c.pan), 1.0f};
+        }
+        std::vector<cynfi::Float2> m01(N, {c.pan, 0.0f}), m10(N, {-c.pan, 0.0f});
+        for (uint32_t i = 0; i < c.oddPixels; ++i) m10[i] = {-c.oddMotion, 0.0f};
+        cynfi::NfiPipelineConfig cfg{};
+        cfg.opticalFlow.refineEngineMotionVectors = false;
+        cfg.sceneCut = {1e9f, 1e9f, 1e9f, 1e9f}; // only the guardrail
+
+        cynfi::CpuFrameInputs cpuIn{};
+        cpuIn.width = W;
+        cpuIn.height = H;
+        cpuIn.color0 = c0;
+        cpuIn.color1 = c1;
+        cpuIn.mv0To1 = m01;
+        cpuIn.mv1To0 = m10;
+        cynfi::CpuNfiSessionCreateInfo cpuInfo{};
+        cpuInfo.config = cfg;
+        auto cpuSess = cynfi::CpuNfiSession::create(cpuInfo);
+        REQUIRE(cpuSess.ok());
+        std::vector<cynfi::Float4> cpuOut(N);
+        cynfi::FrameGenerateDiagnostics diag{};
+        REQUIRE(cpuSess.value().generateFrame(cpuIn, {cynfi::GenerationMode::Extrapolation, 0.5f}, cpuOut, &diag).ok());
+        CHECK(diag.usedExtrapGuardrail == c.guard);
+
+        cynfi::vk::VkNfiSessionCreateInfo vkInfo{};
+        vkInfo.shaderSource = dev.nfiSource();
+        vkInfo.width = W;
+        vkInfo.height = H;
+        vkInfo.config = cfg;
+        vkInfo.backend = cynfi::Backend::Analytical;
+        auto vkSessRes = cynfi::vk::VkNfiSession::create(dev.ctx, vkInfo);
+        REQUIRE(vkSessRes.ok());
+        auto& vkSess = vkSessRes.value();
+        REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess,
+                                             cynfi::vk::NfiNetworkSlot::Extrap, netRes.value()).ok());
+        auto b0 = uploadVecToGpu<cynfi::Float4>(dev, c0);      REQUIRE(b0.ok());
+        auto b1 = uploadVecToGpu<cynfi::Float4>(dev, c1);      REQUIRE(b1.ok());
+        auto bMv01 = uploadVecToGpu<cynfi::Float2>(dev, m01); REQUIRE(bMv01.ok());
+        auto bMv10 = uploadVecToGpu<cynfi::Float2>(dev, m10); REQUIRE(bMv10.ok());
+        auto bOut = cynfi::vk::GpuBuffer::create(dev.ctx, N * sizeof(cynfi::Float4),
+                                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        REQUIRE(bOut.ok());
+        cynfi::vk::VkFrameInputs in{};
+        in.color0 = b0.value().slice();
+        in.color1 = b1.value().slice();
+        in.mv0To1 = bMv01.value().slice();
+        in.mv1To0 = bMv10.value().slice();
+
+        // The CoopMat kernel has its own copy of the check.
+        for (auto b : {cynfi::Backend::Analytical, cynfi::Backend::GpuFp16, cynfi::Backend::GpuCoopMat}) {
+            if (b == cynfi::Backend::GpuCoopMat && !(caps.canUseCoopMat16x16x16 && caps.coopMatSupportsFp16Accum)) continue;
+            CAPTURE(std::string(cynfi::backendName(b)));
+            REQUIRE(vkSess.setBackend(b).ok());
+            REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+                CHECK(vkSess.recordGenerateFrame(cmd, in, {cynfi::GenerationMode::Extrapolation, 0.5f}, bOut.value().slice()).ok());
+            }).ok());
+            auto out = downloadVecFromGpu<cynfi::Float4>(dev, bOut.value().slice(), N);
+            REQUIRE(out.ok());
+            CHECK(sameColors(out.value(), c1) == c.guard); // the guardrail shows I1
+        }
+        auto st = cynfi::vk::readSceneCutStatsSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess);
+        REQUIRE(st.ok());
+        std::cout << "  Guardrail [" << c.name << "] fast pixels: CPU " << diag.sceneCut.unsafeFlowPixels << " GPU "
+                  << st.value().unsafeFlowPixels << ", allowed " << cynfi::extrapMaxUnsafePixels(W, H) << "\n";
+        CHECK(st.value().unsafeFlowPixels == diag.sceneCut.unsafeFlowPixels);
+        CHECK(st.value().maxFlowMagPx == doctest::Approx(diag.sceneCut.maxFlowMagPx));
+    }
+    checkNoValidationErrors(dev);
+}
+
 TEST_CASE("Vulkan CPU vs GPU parity: scene-cut statistics with a very bright source") {
     auto devRes = makeTestDevice();
     INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
@@ -1435,10 +1544,6 @@ std::unique_ptr<HostStaging> makeHostStaging(const TestDevice& dev, uint64_t byt
 
 bool sameFloats(std::span<const float> a, std::span<const float> b) {
     return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
-}
-
-bool sameColors(std::span<const cynfi::Float4> a, std::span<const cynfi::Float4> b) {
-    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(cynfi::Float4)) == 0);
 }
 
 } // namespace

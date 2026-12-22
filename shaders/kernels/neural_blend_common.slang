@@ -16,7 +16,7 @@ public struct BlendPC {
     public uint  networkId;
     public float tOrDt;
     public float depthOcclusionEps;
-    public float extrapMaxSafeFlowPx;
+    public uint  maxUnsafePixels; // extrapMaxUnsafePixels
     public uint  pad0;
 };
 
@@ -34,7 +34,7 @@ public ConstantBuffer<BlendPC> pc;
 // Scene cut or unsafe extrapolation: copy the nearest real frame and skip the blend.
 public bool cynfiBlendSceneCutOrGuardrail(uint idx) {
     CynfiSceneCutGpuResult sc = gSceneCut[0];
-    bool extrapGuard = (pc.isExtrap != 0u) && (sc.maxFlowMagPx > pc.extrapMaxSafeFlowPx);
+    bool extrapGuard = (pc.isExtrap != 0u) && (sc.unsafeFlowPixels > pc.maxUnsafePixels);
     if (sc.isSceneCut != 0u || extrapGuard) {
         gOutColor[idx] = (pc.isExtrap == 0u && pc.tOrDt < 0.5) ? gColor0[idx] : gColor1[idx];
         return true;

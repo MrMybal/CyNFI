@@ -499,8 +499,10 @@ public void mainFlowFbGate(uint3 tid : SV_DispatchThreadID) {
 }
 
 struct FbErrPC {
-    uint width;
-    uint height;
+    uint  width;
+    uint  height;
+    float safeFlowPx; // extrapSafeFlowPx
+    uint  pad0;
 };
 
 [[vk::push_constant]]
@@ -510,12 +512,22 @@ ConstantBuffer<FbErrPC> pcErr;
 [[vk::binding(1, 0)]] StructuredBuffer<float2>  gF10In;
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> gFbErr0Out;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> gFbErr1Out;
-// CynfiSceneCutGpuResult viewed as words: [6] = maxFlowMagPx (float bits, >= 0 so uint order == float order).
+// CynfiSceneCutGpuResult viewed as words: [6] = maxFlowMagPx (float bits, >= 0 so uint order == float
+// order), [9] = unsafeFlowPixels.
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint>  gSceneCutWords;
+
+groupshared uint sFlowMaxBits;
+groupshared uint sUnsafeCount;
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
-public void mainFlowFbErr(uint3 tid : SV_DispatchThreadID) {
+public void mainFlowFbErr(uint3 tid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
+    if (gi == 0u) {
+        sFlowMaxBits = 0u;
+        sUnsafeCount = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
     uint x = tid.x;
     uint y = tid.y;
     bool inside = (x < pcErr.width && y < pcErr.height);
@@ -533,10 +545,14 @@ public void mainFlowFbErr(uint3 tid : SV_DispatchThreadID) {
         mag = max(length(f01), length(f10));
     }
 
-    // Extrapolation guardrail without engine MVs: fold the hybrid flow magnitude into the
-    // scene-cut result (one atomic per wave; written by mainSceneCutStats earlier in the frame).
-    float waveMax = WaveActiveMax(mag);
-    if (WaveIsFirstLane()) {
-        InterlockedMax(gSceneCutWords[6], asuint(waveMax));
+    // Extrapolation guardrail: count the pixels that move too fast, and fold the largest motion into the
+    // scene-cut result (written by mainSceneCutStats earlier in the frame). Reduced per workgroup, then
+    // one atomic each: no subgroup operation, so any Vulkan 1.3 device runs it.
+    if (mag > 0.0) InterlockedMax(sFlowMaxBits, asuint(mag));
+    if (mag > pcErr.safeFlowPx) InterlockedAdd(sUnsafeCount, 1u);
+    GroupMemoryBarrierWithGroupSync();
+    if (gi == 0u) {
+        InterlockedMax(gSceneCutWords[6], sFlowMaxBits);
+        if (sUnsafeCount > 0u) InterlockedAdd(gSceneCutWords[9], sUnsafeCount);
     }
 }

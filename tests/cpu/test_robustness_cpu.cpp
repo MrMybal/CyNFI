@@ -475,6 +475,52 @@ TEST_CASE("Streaming frame IDs reuse the luma pyramid without changing the outpu
     CHECK(streamed.value().pyramidBuildCount() == 4u); // 2 for the first pair, then 1 per new frame
 }
 
+TEST_CASE("Extrapolation guardrail: 99 % of the pixels, threshold proportional to the width") {
+    constexpr uint32_t H = 64;
+    struct Case {
+        const char* name;
+        uint32_t width;
+        float pan;          // motion of every pixel...
+        uint32_t oddPixels; // ...but the first ones of the frame,
+        float oddMotion;    // which move by this much
+        bool guard;
+    };
+    const Case cases[] = {
+        {"one corrupt vector", 1920, 4.0f, 1u, 5000.0f, false},
+        {"0.5 % of fast pixels", 1920, 4.0f, 1920u * H / 200u, 300.0f, false},
+        {"3 % of fast pixels", 1920, 4.0f, 1920u * H * 3u / 100u, 300.0f, true},
+        {"150 px at 1920", 1920, 150.0f, 0u, 0.0f, true},
+        {"150 px at 3840 (75 px at 1920)", 3840, 150.0f, 0u, 0.0f, false},
+        {"100 px at 1280 (150 px at 1920)", 1280, 100.0f, 0u, 0.0f, true},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(std::string(c.name));
+        const size_t N = static_cast<size_t>(c.width) * H;
+        const auto c0 = texture(c.width, H, 0), c1 = texture(c.width, H, static_cast<int32_t>(c.pan));
+        std::vector<cynfi::Float2> m01(N, {c.pan, 0.0f}), m10(N, {-c.pan, 0.0f});
+        for (uint32_t i = 0; i < c.oddPixels; ++i) m10[i] = {-c.oddMotion, 0.0f};
+        cynfi::CpuFrameInputs in{};
+        in.width = c.width;
+        in.height = H;
+        in.color0 = c0;
+        in.color1 = c1;
+        in.mv0To1 = m01;
+        in.mv1To0 = m10;
+        cynfi::CpuNfiSessionCreateInfo info{};
+        info.config.opticalFlow.refineEngineMotionVectors = false;
+        info.config.sceneCut = {1e9f, 1e9f, 1e9f, 1e9f}; // only the guardrail
+        auto s = cynfi::CpuNfiSession::create(info);
+        REQUIRE(s.ok());
+        std::vector<cynfi::Float4> out(N);
+        cynfi::FrameGenerateDiagnostics diag{};
+        REQUIRE(s.value().generateFrame(in, {cynfi::GenerationMode::Extrapolation, 0.5f}, out, &diag).ok());
+        CHECK(diag.usedExtrapGuardrail == c.guard);
+        // Interpolation has no guardrail.
+        REQUIRE(s.value().generateFrame(in, {cynfi::GenerationMode::Interpolation, 0.5f}, out, &diag).ok());
+        CHECK_FALSE(diag.usedExtrapGuardrail);
+    }
+}
+
 TEST_CASE("Extrapolation continues the frame edge past the reach of the wide fill (no black band)") {
     constexpr uint32_t W = 960, H = 64, N = W * H;
     // Smooth, never close to black: a black output pixel can only be an unfilled hole.

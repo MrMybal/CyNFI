@@ -171,7 +171,8 @@ public:
     [[nodiscard]] Status recordUploadModelPackage(VkCommandBuffer cmd, const NfiModelPackage& pkg,
                                                   const StagingRange& staging);
 
-    // Pipeline thresholds (scene cut, flow, warp) used by the next record* calls.
+    // Pipeline thresholds (scene cut, flow, warp) used by the next record* calls. The extrapolation
+    // guardrail (WarpConfig::extrapMaxSafeFlowPx) is measured by recordPrepareFlow.
     [[nodiscard]] Status setPipelineConfig(const NfiPipelineConfig& config);
     [[nodiscard]] const NfiPipelineConfig& pipelineConfig() const noexcept;
 
@@ -244,7 +245,7 @@ public:
     // Non-blocking scene-cut readback: copies the statistics of the last recordPrepareFlow into `dst`
     // (kSceneCutStatsBytes, TRANSFER_DST usage), barrier to the host included. After the submission
     // completed, decodeSceneCutStats(the bytes).
-    static constexpr uint64_t kSceneCutStatsBytes = 36;
+    static constexpr uint64_t kSceneCutStatsBytes = 40;
     [[nodiscard]] Status recordSceneCutStatsReadback(VkCommandBuffer cmd, BufferSlice dst) const;
     [[nodiscard]] static Result<SceneCutStats> decodeSceneCutStats(const void* data, uint64_t bytes);
 

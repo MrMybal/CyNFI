@@ -6,6 +6,7 @@
 #include "cynfi/core/scene_cut.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 
@@ -642,8 +643,8 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
         outFlow.flow1To0.swap(gated10);
     }
 
-    // Forward-Backward consistency errors + largest hybrid flow magnitude (extrapolation guardrail,
-    // max(|F01|, |F10|) over all pixels as mainFlowFbErr does on the GPU)
+    // Forward-Backward consistency errors + largest hybrid flow magnitude (max(|F01|, |F10|) over all
+    // pixels as mainFlowFbErr does on the GPU)
     sc.rowMaxMag.assign(H, 0.0f);
     cynnl::parallelFor(H, [&](uint32_t yBegin, uint32_t yEnd, uint32_t) {
         for (uint32_t y = yBegin; y < yEnd; ++y) {
@@ -673,6 +674,23 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
     }, 32u);
     outFlow.maxFlowMagPx = 0.0f;
     for (float m : sc.rowMaxMag) outFlow.maxFlowMagPx = std::max(outFlow.maxFlowMagPx, m);
+}
+
+uint32_t countFlowAbove(const HybridFlowResult& flow, float limitPx) {
+    const size_t rows = flow.height;
+    const size_t W = flow.width;
+    std::atomic<uint32_t> total{0u};
+    cynnl::parallelFor(static_cast<uint32_t>(rows), [&](uint32_t yBegin, uint32_t yEnd, uint32_t) {
+        uint32_t n = 0;
+        for (size_t i = yBegin * W; i < yEnd * W; ++i) {
+            const Float2 a = flow.flow0To1[i];
+            const Float2 b = flow.flow1To0[i];
+            const float mag = std::max(std::sqrt(a.x * a.x + a.y * a.y), std::sqrt(b.x * b.x + b.y * b.y));
+            n += (mag > limitPx) ? 1u : 0u;
+        }
+        total.fetch_add(n, std::memory_order_relaxed);
+    }, 32u);
+    return total.load(std::memory_order_relaxed);
 }
 
 void visualizeFlowToRgba(std::span<const Float2> flow,

@@ -160,11 +160,12 @@ Status CpuNfiSession::runPipeline(const CpuFrameInputs& inputs,
     if (!diag.sceneCut.isSceneCut) {
         computeHybridOpticalFlowCpu(inputs, pyr0_, pyr1_, cfg_.opticalFlow, flow_);
         diag.sceneCut.maxFlowMagPx = std::max(diag.sceneCut.maxFlowMagPx, flow_.maxFlowMagPx);
+        diag.sceneCut.unsafeFlowPixels = countFlowAbove(flow_, extrapSafeFlowPx(cfg_.warp, inputs.width));
     }
 
     const bool extrapGuardrail =
         (mode == GenerationMode::Extrapolation) &&
-        (diag.sceneCut.maxFlowMagPx > cfg_.warp.extrapMaxSafeFlowPx);
+        (diag.sceneCut.unsafeFlowPixels > extrapMaxUnsafePixels(inputs.width, inputs.height));
 
     if (diag.sceneCut.isSceneCut || extrapGuardrail) {
         diag.usedSceneCutFallback = diag.sceneCut.isSceneCut;

@@ -50,7 +50,7 @@ struct HybridFusePC {
     uint32_t pad0;
 };
 struct FbGatePC { uint32_t width, height, enableGate, pad0; };
-struct FbErrPC { uint32_t width, height; };
+struct FbErrPC { uint32_t width, height; float safeFlowPx; uint32_t pad0; };
 struct ClearPC { uint32_t pixelCount; };
 struct WarpSplatPC {
     uint32_t width, height, hasDepth, isExtrap, isStream1, hasPrevMv;
@@ -65,12 +65,13 @@ struct GatherPC {
 // neural_blend_common.slang BlendPC (Analytical / FP16 / DP4a / CoopVec)
 struct BlendPC {
     uint32_t width, height, isExtrap, networkId;
-    float tOrDt, depthOcclusionEps, extrapMaxSafeFlowPx;
-    uint32_t pad0;
+    float tOrDt, depthOcclusionEps;
+    uint32_t maxUnsafePixels, pad0;
 };
 struct BlendCoopMatPC {
     uint32_t width, height, isExtrap, numLayers, hiddenWidth;
-    float tOrDt, depthOcclusionEps, extrapMaxSafeFlowPx;
+    float tOrDt, depthOcclusionEps;
+    uint32_t maxUnsafePixels;
     float leakyAlpha, softplusBeta, safeExpMaxLog;
     uint32_t pad0;
 };
@@ -84,15 +85,16 @@ struct SceneCutGpuStruct {
     float meanLuma0, meanLuma1, meanLumaDiff, rawLumaSad, warpedLumaSad, mvDivergence, maxFlowMagPx;
     uint32_t isSceneCut;
     float exposureScale;
+    uint32_t unsafeFlowPixels;
 };
 // Push-constant blocks mirror the shader structs field by field (std430-like scalar packing,
 // all members are 4-byte): a size mismatch means a field was added on one side only.
-static_assert(sizeof(SceneCutGpuStruct) == 36);                  // cynfi.slang CynfiSceneCutGpuResult
+static_assert(sizeof(SceneCutGpuStruct) == 40);                  // cynfi.slang CynfiSceneCutGpuResult
 static_assert(sizeof(Down4PC) == 16 && sizeof(Down2PC) == 16);   // luma_pyramid.slang
 static_assert(sizeof(SceneCutPC) == 48);                         // luma_pyramid.slang
 static_assert(sizeof(RefineLevelPC) == 48);                      // hybrid_flow.slang
 static_assert(sizeof(HybridFusePC) == 40);                       // hybrid_flow.slang
-static_assert(sizeof(FbGatePC) == 16 && sizeof(FbErrPC) == 8);   // hybrid_flow.slang
+static_assert(sizeof(FbGatePC) == 16 && sizeof(FbErrPC) == 16);  // hybrid_flow.slang
 static_assert(sizeof(ClearPC) == 4 && sizeof(GatherPC) == 32);   // warp_z.slang
 static_assert(sizeof(WarpSplatPC) == 32);                        // warp_z.slang
 static_assert(sizeof(BlendPC) == 32);                            // neural_blend_common.slang
@@ -567,7 +569,7 @@ Result<VkNfiSession> VkNfiSession::create(const VkContext& ctx, const VkNfiSessi
                              std::string("VkNfiSession: CPU backend ") + backendName(info.backend) + " is not a GPU backend");
     }
     const auto& caps = ctx.capabilities();
-    // Training loss and the extrapolation guardrail (mainFlowFbErr) reduce with subgroup arithmetic.
+    // The training loss reduces with subgroup arithmetic.
     if (!caps.supportsSubgroupArithmetic) {
         return Status::error(StatusCode::Unsupported, "VkNfiSession needs subgroup arithmetic in compute shaders");
     }
@@ -1012,9 +1014,10 @@ Status VkNfiSession::recordPrepareFlow(VkCommandBuffer cmd,
     {
         const std::array<BufferSlice, 5> bufs = {
             I.flow01.slice(), I.flow10.slice(), I.fbErr0.slice(), I.fbErr1.slice(),
-            I.sceneCutBuf.slice() // maxFlowMagPx = max(engine MV, hybrid flow): extrapolation guardrail
+            I.sceneCutBuf.slice() // unsafeFlowPixels (extrapolation guardrail) and maxFlowMagPx
         };
-        if (auto st = I.run(I.kFlowFbErr, cmd, bufs, FbErrPC{W, H}, divUp(W, 16u), divUp(H, 16u)); !st.ok()) return st;
+        const FbErrPC pc{W, H, extrapSafeFlowPx(I.cfg.warp, W), 0u};
+        if (auto st = I.run(I.kFlowFbErr, cmd, bufs, pc, divUp(W, 16u), divUp(H, 16u)); !st.ok()) return st;
     }
     ctx.barrierComputeToCompute(cmd);
 
@@ -1109,7 +1112,7 @@ Status VkNfiSession::recordSynthesizeFrame(VkCommandBuffer cmd,
 
     Impl::NetSlot& s = I.slot(isExtrap != 0u);
     const Backend backend = I.prepareBackend(s);
-    const BlendPC bpc{W, H, isExtrap, 0u, frac, I.cfg.warp.depthOcclusionEps, I.cfg.warp.extrapMaxSafeFlowPx, 0u};
+    const BlendPC bpc{W, H, isExtrap, 0u, frac, I.cfg.warp.depthOcclusionEps, extrapMaxUnsafePixels(W, H), 0u};
 
     std::array<BufferSlice, kMaxKernelBuffers> bufs{};
     uint32_t nb = 0;
@@ -1129,7 +1132,7 @@ Status VkNfiSession::recordSynthesizeFrame(VkCommandBuffer cmd,
         bufs[nb++] = net.mlpFp16WeightsBuffer(I.useEmaWeights);
         const BlendCoopMatPC pc{
             W, H, isExtrap, mlpCfg.hiddenLayers + 1u, mlpCfg.hiddenWidth,
-            frac, I.cfg.warp.depthOcclusionEps, I.cfg.warp.extrapMaxSafeFlowPx,
+            frac, I.cfg.warp.depthOcclusionEps, extrapMaxUnsafePixels(W, H),
             mlpCfg.leakyReluAlpha, mlpCfg.softplusBeta, mlpCfg.safeExpMaxLog, 0u
         };
         blendSt = I.runLinear(s.blendCoopMat, cmd, std::span<const BufferSlice>(bufs.data(), nb), pc, divUp(N, 32u));
@@ -1342,6 +1345,7 @@ Result<SceneCutStats> VkNfiSession::decodeSceneCutStats(const void* data, uint64
     out.maxFlowMagPx = raw.maxFlowMagPx;
     out.isSceneCut = (raw.isSceneCut != 0u);
     out.exposureScale = raw.exposureScale;
+    out.unsafeFlowPixels = raw.unsafeFlowPixels;
     return out;
 }
 

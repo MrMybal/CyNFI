@@ -22,13 +22,15 @@ Corrections :
 
 - Un panoramique rapide en extrapolation ne laisse plus de bande noire au bord de l’écran. Quand aucune des deux images ne couvre un pixel et que rien de valide ne se trouve à moins de 32 pixels, la sortie prolonge le bord de l’image le long du mouvement.
 - Une petite source très lumineuse en HDR linéaire (soleil, éclair de tir) ne déclenche plus de fausse coupe. Les statistiques de changement de scène font la moyenne de la luminance au 1/16 limitée à 2 unités normalisées en exposition (`kSceneCutMaxLuma`, cinq fois le niveau de référence). Les seuils gardent leur valeur et leur sens.
+- Un seul vecteur de mouvement corrompu ne coupe plus l’extrapolation de toute l’image. Le garde-fou exige maintenant plus de 1 % des pixels au-dessus de sa limite, et la limite suit la largeur de l’image.
 
 À vérifier lors d’une mise à jour :
 
 - Dans un trou (aucune des deux images ne couvre le pixel), `lastWarp0Buffer()` / `lastWarp1Buffer()` contiennent cette couleur de dernier recours au lieu du noir ; le trou reste marqué par -1 dans le quatrième canal de `lastWarp1Buffer()`. Les autres pixels sont inchangés.
 - Les champs de luminance de `SceneCutStats` / `CynfiSceneCutGpuResult` sont des moyennes de cette luminance limitée. Une paire dont la luminance au 1/16 reste sous la limite donne les mêmes valeurs qu’avant.
 - La mémoire de `lastWarp0Buffer()` / `lastWarp1Buffer()` contient des données intermédiaires pendant les `recordPrepareFlow` / `recordSynthesizeFrame` suivants : lisez ces tampons (ou entraînez à partir d’eux) après un `recordSynthesizeFrame` et avant l’appel `record*` suivant.
-- `VkNfiSession::kSceneCutStatsBytes` vaut 36 (au lieu de 32) et `CynfiSceneCutGpuResult` se termine par `exposureScale`.
+- `WarpConfig::extrapMaxSafeFlowPx` (140, inchangé, mêmes fichiers `.cynfi`) s’exprime maintenant en pixels d’une image de 1920 pixels de large : 93 px en 1280, 187 px en 2560, 280 px en 3840. Multipliez par 1920 / largeur une valeur réglée pour une autre largeur. `extrapSafeFlowPx()` et `extrapMaxUnsafePixels()` donnent les limites d’une image, `SceneCutStats::unsafeFlowPixels` le nombre de pixels au-dessus. `maxFlowMagPx` n’est plus qu’informatif. Sur GPU, les pixels sont comptés par `recordPrepareFlow`, avec la configuration en place à ce moment.
+- `VkNfiSession::kSceneCutStatsBytes` vaut 40 (au lieu de 32) et `CynfiSceneCutGpuResult` se termine par `exposureScale` et `unsafeFlowPixels`. Les constantes poussées de `flow_fb_err` et des programmes `blend_*` ont changé : livrez le SPIR-V de la même version que la bibliothèque.
 - Le quatrième canal de `lastWarp0Buffer()` / `lastWarp1Buffer()` n’est plus un alpha : visibilité analytique, et profondeur visible (-1 pour un trou).
 - 20 programmes SPIR-V : `warp_resolve_win` n’existe plus. Un hôte qui distribue le SPIR-V doit tout recompiler.
 - Un fichier `.cynfi` enregistré avec `refineEngineMotionVectors = false` est refusé par les versions précédentes ; tous les autres fichiers sont inchangés. Les modèles existants se chargent et fonctionnent sans réentraînement.

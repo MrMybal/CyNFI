@@ -237,6 +237,7 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
                    (res.warpedLumaSad * e > pcCut.warpedLumaSadThresh) ||
                    (res.rawLumaSad * e > pcCut.rawLumaSadThresh && res.mvDivergence > pcCut.mvDivergenceThresh);
         res.isSceneCut = cut ? 1u : 0u;
+        res.unsafeFlowPixels = 0u; // counted by mainFlowFbErr
         gCutOut[0] = res;
     }
 }

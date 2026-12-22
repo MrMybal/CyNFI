@@ -23,7 +23,7 @@ struct HybridFlowResult {
     std::vector<float>  photoWeight0; // [0,1] how much photometric flow overrode MV at frame 0
     std::vector<float>  photoWeight1; // [0,1] how much photometric flow overrode MV at frame 1
     float exposureScale = 1.0f;       // computeExposureScale of the pair (copied to WarpResult)
-    float maxFlowMagPx = 0.0f;        // max over pixels of max(|F01|, |F10|) (extrapolation guardrail)
+    float maxFlowMagPx = 0.0f;        // max over pixels of max(|F01|, |F10|)
 
     // Reusable working buffers (pyramid flows, sanitized MVs, gate copies). Unspecified between calls.
     struct Scratch {
@@ -43,6 +43,9 @@ void computeHybridOpticalFlowCpu(const CpuFrameInputs& inputs,
                                  const LumaPyramid& pyr1,
                                  const OpticalFlowConfig& cfg,
                                  HybridFlowResult& outFlow);
+
+// Pixels where max(|F01|, |F10|) > limitPx (extrapolation guardrail, see extrapSafeFlowPx).
+[[nodiscard]] uint32_t countFlowAbove(const HybridFlowResult& flow, float limitPx);
 
 // Visualize 2D optical flow as HSV-like RGBA image for diagnostics / PPM export.
 void visualizeFlowToRgba(std::span<const Float2> flow,

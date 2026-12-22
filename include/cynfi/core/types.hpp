@@ -230,9 +230,21 @@ struct OpticalFlowConfig {
 
 struct WarpConfig {
     float depthOcclusionEps = 0.015f; // Depth difference threshold distinguishing FG vs BG
-    float extrapMaxSafeFlowPx = 140.0f; // Guardrail threshold for conservative extrapolation fallback
+    // Extrapolation guardrail: the frame falls back to I1 when more than 1 % of its pixels (one corrupt
+    // vector does not count) move by more than this, in pixels of a 1920 pixel wide frame. The limit
+    // follows the width: 140 is 93 px at 1280 and 280 px at 3840. See extrapSafeFlowPx.
+    float extrapMaxSafeFlowPx = 140.0f;
     bool  enableExtrapAccel = true;   // Use optional mvPrev1To0 acceleration when supplied
 };
+
+// Extrapolation guardrail of a width x height frame: triggered when more than extrapMaxUnsafePixels
+// pixels move by more than extrapSafeFlowPx (their 99th percentile is above the limit).
+[[nodiscard]] inline float extrapSafeFlowPx(const WarpConfig& cfg, uint32_t width) noexcept {
+    return cfg.extrapMaxSafeFlowPx * (static_cast<float>(width) / 1920.0f);
+}
+[[nodiscard]] inline uint32_t extrapMaxUnsafePixels(uint32_t width, uint32_t height) noexcept {
+    return static_cast<uint32_t>(static_cast<uint64_t>(width) * height / 100u);
+}
 
 struct NfiPipelineConfig {
     NfiPreset        preset = NfiPreset::Balanced;

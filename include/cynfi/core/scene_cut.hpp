@@ -31,9 +31,13 @@ struct SceneCutStats {
     float rawLumaSad     = 0.0f;
     float warpedLumaSad  = 0.0f;
     float mvDivergence   = 0.0f;
-    float maxFlowMagPx   = 0.0f;
+    float maxFlowMagPx   = 0.0f; // largest motion of the frame, one pixel is enough (information only)
     bool  isSceneCut     = false;
     float exposureScale  = 1.0f; // computeExposureScale of the pair; the luma fields above are not scaled
+    // Pixels moving by more than extrapSafeFlowPx, in either direction of the hybrid flow: the
+    // extrapolation guardrail compares them with extrapMaxUnsafePixels. Counted with the WarpConfig of
+    // the flow stage (recordPrepareFlow on the GPU).
+    uint32_t unsafeFlowPixels = 0;
 };
 
 void buildLumaPyramidCpu(std::span<const Float4> rgba,

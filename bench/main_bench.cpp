@@ -468,7 +468,7 @@ int main(int argc, char** argv) {
         si.shaderSource = dev.nfiShaderSource();
         si.width = res.w; si.height = res.h;
         si.enableTraining = false;
-        si.config.warp.extrapMaxSafeFlowPx = 320.0f; // Scale guardrail cleanly for 1080p/1440p benchmarks
+        si.config.warp.extrapMaxSafeFlowPx = 320.0f; // the guardrail would skip the blend
         auto sess = valueOrExit(cynfi::vk::VkNfiSession::create(dev.ctx, si), "sess");
 
         std::cout << "Streamed flow (ms): " << std::fixed << std::setprecision(3)

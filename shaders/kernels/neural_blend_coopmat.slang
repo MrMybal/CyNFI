@@ -25,7 +25,7 @@ struct BlendCoopMatPC {
     uint  hiddenWidth;
     float tOrDt;
     float depthOcclusionEps;
-    float extrapMaxSafeFlowPx;
+    uint  maxUnsafePixels; // extrapMaxUnsafePixels
     float leakyAlpha;
     float softplusBeta;
     float safeExpMaxLog;
@@ -64,7 +64,7 @@ public void mainBlendInlineCoopMat(uint3 gid : SV_GroupID, uint3 ltid : SV_Group
 
     // Uniform subgroup scene-cut / guardrail check
     CynfiSceneCutGpuResult sc = gSceneCut[0];
-    bool extrapGuard = (pc.isExtrap != 0u) && (sc.maxFlowMagPx > pc.extrapMaxSafeFlowPx);
+    bool extrapGuard = (pc.isExtrap != 0u) && (sc.unsafeFlowPixels > pc.maxUnsafePixels);
     if (sc.isSceneCut != 0u || extrapGuard) {
         if (active) {
             gOutColor[idx] = (pc.isExtrap == 0u && pc.tOrDt < 0.5) ? gColor0[idx] : gColor1[idx];
