@@ -19,10 +19,12 @@ Vitesse (RTX 3090, 1080p, `Balanced`, backend `Auto` : 7,0 ms par image génér�
 Corrections :
 
 - Un panoramique rapide en extrapolation ne laisse plus de bande noire au bord de l’écran. Quand aucune des deux images ne couvre un pixel et que rien de valide ne se trouve à moins de 32 pixels, la sortie prolonge le bord de l’image le long du mouvement.
+- Une petite source très lumineuse en HDR linéaire (soleil, éclair de tir) ne déclenche plus de fausse coupe. Les statistiques de changement de scène font la moyenne de la luminance au 1/16 limitée à 2 unités normalisées en exposition (`kSceneCutMaxLuma`, cinq fois le niveau de référence). Les seuils gardent leur valeur et leur sens.
 
 À vérifier lors d’une mise à jour :
 
 - Dans un trou (aucune des deux images ne couvre le pixel), `lastWarp0Buffer()` / `lastWarp1Buffer()` contiennent cette couleur de dernier recours au lieu du noir ; le trou reste marqué par -1 dans le quatrième canal de `lastWarp1Buffer()`. Les autres pixels sont inchangés.
+- Les champs de luminance de `SceneCutStats` / `CynfiSceneCutGpuResult` sont des moyennes de cette luminance limitée. Une paire dont la luminance au 1/16 reste sous la limite donne les mêmes valeurs qu’avant.
 - `VkNfiSession::kSceneCutStatsBytes` vaut 36 (au lieu de 32) et `CynfiSceneCutGpuResult` se termine par `exposureScale`.
 - Le quatrième canal de `lastWarp0Buffer()` / `lastWarp1Buffer()` n’est plus un alpha : visibilité analytique, et profondeur visible (-1 pour un trou).
 - 20 programmes SPIR-V : `warp_resolve_win` n’existe plus. Un hôte qui distribue le SPIR-V doit tout recompiler.

@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -760,6 +761,76 @@ TEST_CASE("Vulkan CPU vs GPU parity: holes past the reach of the wide fill") {
         uint32_t holes = 0;
         for (const auto& a : aux.value()) holes += (a.valid0 < 0.5f && a.valid1 < 0.5f) ? 1u : 0u;
         CHECK(holes > 40u * H); // wider than the 32 px reach
+    }
+    checkNoValidationErrors(dev);
+}
+
+TEST_CASE("Vulkan CPU vs GPU parity: scene-cut statistics with a very bright source") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+
+    constexpr uint32_t W = 640, H = 360, N = W * H;
+    cynfi::vk::VkNfiSessionCreateInfo vkInfo{};
+    vkInfo.shaderSource = dev.nfiSource();
+    vkInfo.width = W;
+    vkInfo.height = H;
+    vkInfo.backend = cynfi::Backend::Analytical;
+    auto vkSess = cynfi::vk::VkNfiSession::create(dev.ctx, vkInfo);
+    REQUIRE(vkSess.ok());
+
+    const float pan = 4.0f;
+    const auto image = [&](float shift, bool otherScene, float sunLuma) {
+        std::vector<cynfi::Float4> img(N);
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                const float u = static_cast<float>(x) - shift, v = static_cast<float>(y);
+                float l = otherScene ? (((x / 80u + y / 60u) & 1u) != 0u ? 0.9f : 0.1f)
+                                     : 0.35f + 0.10f * std::sin(u * 0.05f) + 0.08f * std::sin(v * 0.07f + u * 0.011f);
+                if ((u - 300.0f) * (u - 300.0f) + (v - 100.0f) * (v - 100.0f) < 25.0f) l = sunLuma;
+                img[y * W + x] = {l, l, l, 1.0f};
+            }
+        }
+        return img;
+    };
+    const std::vector<cynfi::Float2> mv01(N, {pan, 0.0f}), mv10(N, {-pan, 0.0f});
+    auto bMv01 = uploadVecToGpu<cynfi::Float2>(dev, mv01); REQUIRE(bMv01.ok());
+    auto bMv10 = uploadVecToGpu<cynfi::Float2>(dev, mv10); REQUIRE(bMv10.ok());
+
+    struct Sun { float luma; bool cut; };
+    for (const Sun s : {Sun{0.35f, false}, Sun{50000.0f, false}, Sun{50000.0f, true},
+                        Sun{std::numeric_limits<float>::infinity(), false}}) {
+        CAPTURE(s.luma);
+        CAPTURE(s.cut);
+        const auto c0 = image(0.0f, false, s.luma), c1 = image(pan, s.cut, s.luma);
+        cynfi::LumaPyramid p0{}, p1{};
+        cynfi::buildLumaPyramidCpu(c0, W, H, p0);
+        cynfi::buildLumaPyramidCpu(c1, W, H, p1);
+        const auto cpu = cynfi::detectSceneCutCpu(p0, p1, mv01, mv10, {});
+        CHECK(cpu.isSceneCut == s.cut);
+
+        auto b0 = uploadVecToGpu<cynfi::Float4>(dev, c0); REQUIRE(b0.ok());
+        auto b1 = uploadVecToGpu<cynfi::Float4>(dev, c1); REQUIRE(b1.ok());
+        cynfi::vk::VkFrameInputs in{};
+        in.color0 = b0.value().slice();
+        in.color1 = b1.value().slice();
+        in.mv0To1 = bMv01.value().slice();
+        in.mv1To0 = bMv10.value().slice();
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            CHECK(vkSess.value().recordPrepareFlow(cmd, in).ok());
+        }).ok());
+        auto st = cynfi::vk::readSceneCutStatsSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess.value());
+        REQUIRE(st.ok());
+        const auto& gpu = st.value();
+        std::cout << "  Scene cut [sun " << s.luma << (s.cut ? ", cut" : ", pan") << "] warpedSad * e: CPU "
+                  << cpu.warpedLumaSad * cpu.exposureScale << " GPU " << gpu.warpedLumaSad * gpu.exposureScale << "\n";
+        CHECK(gpu.isSceneCut == s.cut);
+        CHECK(gpu.exposureScale == doctest::Approx(cpu.exposureScale).epsilon(1e-3));
+        CHECK(gpu.meanLuma0 == doctest::Approx(cpu.meanLuma0).epsilon(1e-3));
+        CHECK(gpu.meanLuma1 == doctest::Approx(cpu.meanLuma1).epsilon(1e-3));
+        CHECK(gpu.rawLumaSad == doctest::Approx(cpu.rawLumaSad).epsilon(1e-3));
+        CHECK(gpu.warpedLumaSad == doctest::Approx(cpu.warpedLumaSad).epsilon(1e-3));
     }
     checkNoValidationErrors(dev);
 }

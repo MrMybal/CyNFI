@@ -22,6 +22,8 @@ struct LumaPyramid {
     std::vector<float> luma16;
 };
 
+// The luma statistics are averages of the 1/16 luma limited to kSceneCutMaxLuma / exposureScale (non
+// finite: 0), in the units of the input colours.
 struct SceneCutStats {
     float meanLuma0      = 0.0f;
     float meanLuma1      = 0.0f;

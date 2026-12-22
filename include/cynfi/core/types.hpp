@@ -185,6 +185,10 @@ inline constexpr float kMaxFeatureColor = 65000.0f;
 // by one scale, kept in [1 / kMaxExposureScale, kMaxExposureScale]. Output colours are never rescaled.
 inline constexpr float kExposureRefLuma  = 0.40f;
 inline constexpr float kMaxExposureScale = 1.0e4f;
+// The scene-cut statistics average the 1/16 luma limited to this many exposure-normalised units, five
+// times the reference level: ordinary images stay below it, and a sun or a muzzle flash of thousands
+// of units, a few cells wide, no longer decides alone for the whole frame.
+inline constexpr float kSceneCutMaxLuma  = 2.0f;
 
 [[nodiscard]] inline Float2 sanitizeMotionVector(Float2 v) noexcept {
     const auto fix = [](float c) {

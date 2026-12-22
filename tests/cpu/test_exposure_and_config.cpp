@@ -115,6 +115,44 @@ TEST_CASE("Scene cuts are detected at any exposure") {
     }
 }
 
+TEST_CASE("A small very bright source neither fakes nor hides a scene cut") {
+    constexpr uint32_t W = 1920, H = 1080;
+    constexpr size_t N = static_cast<size_t>(W) * H;
+    const auto pyramid = [](float shift, bool otherScene, float sunLuma, float sunRadius, float exposure) {
+        std::vector<cynfi::Float4> img(N);
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                const float u = static_cast<float>(x) - shift, v = static_cast<float>(y);
+                float l = otherScene ? (((x / 240u + y / 180u) & 1u) != 0u ? 0.9f : 0.1f)
+                                     : 0.35f + 0.10f * std::sin(u * 0.05f) + 0.08f * std::sin(v * 0.07f + u * 0.011f);
+                if ((u - 900.0f) * (u - 900.0f) + (v - 300.0f) * (v - 300.0f) < sunRadius * sunRadius) l = sunLuma;
+                l *= exposure;
+                img[static_cast<size_t>(y) * W + x] = {l, l, l, 1.0f};
+            }
+        }
+        cynfi::LumaPyramid p{};
+        cynfi::buildLumaPyramidCpu(img, W, H, p);
+        return p;
+    };
+
+    struct Sun { float luma, radius, pan, exposure; };
+    for (const Sun s : {Sun{1000.0f, 20.0f, 7.0f, 1.0f}, Sun{20000.0f, 5.0f, 4.0f, 1.0f}, Sun{50000.0f, 5.0f, 4.0f, 1.0f},
+                        Sun{5000.0f, 8.0f, 4.0f, 1.0f}, Sun{50000.0f, 5.0f, 4.0f, 0.01f}}) {
+        CAPTURE(s.luma);
+        CAPTURE(s.radius);
+        CAPTURE(s.exposure);
+        const auto p0 = pyramid(0.0f, false, s.luma, s.radius, s.exposure);
+        const std::vector<cynfi::Float2> mv01(N, {s.pan, 0.0f}), mv10(N, {-s.pan, 0.0f});
+        // Exact motion vectors: a pan, not a cut. The sun covers under 0.1 % of the frame.
+        const auto pan = cynfi::detectSceneCutCpu(p0, pyramid(s.pan, false, s.luma, s.radius, s.exposure), mv01, mv10, {});
+        CAPTURE(pan.warpedLumaSad * pan.exposureScale);
+        CHECK_FALSE(pan.isSceneCut);
+        CHECK(pan.warpedLumaSad * pan.exposureScale < 0.05f); // well under the 0.14 threshold
+        // The same sun in two unrelated scenes: still a cut.
+        CHECK(cynfi::detectSceneCutCpu(p0, pyramid(s.pan, true, s.luma, s.radius, s.exposure), mv01, mv10, {}).isSceneCut);
+    }
+}
+
 TEST_CASE("The generated frame scales with the exposure of the inputs") {
     const auto f0 = frameAt(0.5f);
     const auto f1 = frameAt(1.5f);

@@ -108,7 +108,15 @@ groupshared uint  sDivCnt[64];
 groupshared float sMaxMag[64];
 groupshared float2 sExposure[64];
 
-float sampleLuma16Bilinear(StructuredBuffer<float> img, uint w, uint h, float fx, float fy) {
+// kSceneCutMaxLuma of types.hpp: exposure-normalised limit of a cell in the scene-cut averages.
+static const float kSceneCutMaxLuma = 2.0;
+
+// Same as limitLuma in scene_cut.cpp.
+float limitLuma(float v, float maxLuma) {
+    return isfinite(v) ? clamp(v, 0.0, maxLuma) : 0.0;
+}
+
+float sampleLuma16Bilinear(StructuredBuffer<float> img, uint w, uint h, float fx, float fy, float maxLuma) {
     float cx = clamp(fx, 0.0, float(w - 1u));
     float cy = clamp(fy, 0.0, float(h - 1u));
     uint x0 = uint(floor(cx));
@@ -117,10 +125,10 @@ float sampleLuma16Bilinear(StructuredBuffer<float> img, uint w, uint h, float fx
     uint y1 = min(y0 + 1u, h - 1u);
     float wx = cx - float(x0);
     float wy = cy - float(y0);
-    float v00 = img[y0 * w + x0];
-    float v10 = img[y0 * w + x1];
-    float v01 = img[y1 * w + x0];
-    float v11 = img[y1 * w + x1];
+    float v00 = limitLuma(img[y0 * w + x0], maxLuma);
+    float v10 = limitLuma(img[y0 * w + x1], maxLuma);
+    float v01 = limitLuma(img[y1 * w + x0], maxLuma);
+    float v11 = limitLuma(img[y1 * w + x1], maxLuma);
     return (1.0 - wy) * ((1.0 - wx) * v00 + wx * v10) + wy * ((1.0 - wx) * v01 + wx * v11);
 }
 
@@ -130,24 +138,38 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
     uint lane = ltid.x;
     uint total = pcCut.w16 * pcCut.h16;
 
+    // First the exposure of the pair: the statistics need it to limit the luma of each cell.
+    float2 exposure = float2(0.0, 0.0);
+    for (uint i = lane; i < total; i += 64u) {
+        exposure += cynfiExposureTerm(gLuma16_0[i]) + cynfiExposureTerm(gLuma16_1[i]);
+    }
+    sExposure[lane] = exposure;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) sExposure[lane] += sExposure[lane + stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    // Linear luma has no upper bound: averaged as it is, one cell holding the sun outweighs the rest
+    // of the frame. Every cell is limited, before the bilinear lookup too.
+    float e = cynfiExposureScale(sExposure[0]);
+    float maxLuma = kSceneCutMaxLuma / e;
+
     float sumY0 = 0.0;
     float sumY1 = 0.0;
     float sumRaw = 0.0;
     float sumWarp = 0.0;
     uint  divCnt = 0u;
     float maxMag = 0.0;
-    float2 exposure = float2(0.0, 0.0);
 
     for (uint idx = lane; idx < total; idx += 64u) {
         uint y = idx / pcCut.w16;
         uint x = idx - y * pcCut.w16;
 
-        float y0 = gLuma16_0[idx];
-        float y1 = gLuma16_1[idx];
+        float y0 = limitLuma(gLuma16_0[idx], maxLuma);
+        float y1 = limitLuma(gLuma16_1[idx], maxLuma);
         sumY0 += y0;
         sumY1 += y1;
         sumRaw += abs(y0 - y1);
-        exposure += cynfiExposureTerm(y0) + cynfiExposureTerm(y1);
 
         float2 mv = float2(0.0, 0.0);
         uint fx = min(x * 16u + 8u, pcCut.fullW - 1u);
@@ -163,7 +185,7 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
 
         float wx = float(x) + mv.x * (1.0 / 16.0);
         float wy = float(y) + mv.y * (1.0 / 16.0);
-        float y1w = sampleLuma16Bilinear(gLuma16_1, pcCut.w16, pcCut.h16, wx, wy);
+        float y1w = sampleLuma16Bilinear(gLuma16_1, pcCut.w16, pcCut.h16, wx, wy, maxLuma);
         sumWarp += abs(y0 - y1w);
 
         bool div = (mag > pcCut.maxSafeMvPx);
@@ -185,7 +207,6 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
     sSumWarp[lane] = sumWarp;
     sDivCnt[lane]  = divCnt;
     sMaxMag[lane]  = maxMag;
-    sExposure[lane] = exposure;
     GroupMemoryBarrierWithGroupSync();
 
     for (uint stride = 32u; stride > 0u; stride >>= 1u) {
@@ -196,7 +217,6 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
             sSumWarp[lane] += sSumWarp[lane + stride];
             sDivCnt[lane]  += sDivCnt[lane + stride];
             sMaxMag[lane]   = max(sMaxMag[lane], sMaxMag[lane + stride]);
-            sExposure[lane] += sExposure[lane + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -211,9 +231,8 @@ public void mainSceneCutStats(uint3 ltid : SV_GroupThreadID) {
         res.warpedLumaSad = sSumWarp[0] * invN;
         res.mvDivergence  = float(sDivCnt[0]) * invN;
         res.maxFlowMagPx  = sMaxMag[0];
-        res.exposureScale = cynfiExposureScale(sExposure[0]);
-        // The luma statistics are reported as measured; the thresholds apply at the reference exposure.
-        float e = res.exposureScale;
+        res.exposureScale = e;
+        // The luma statistics keep the units of the inputs; the thresholds apply at the reference exposure.
         bool cut = (res.meanLumaDiff * e > pcCut.meanLumaDiffThresh) ||
                    (res.warpedLumaSad * e > pcCut.warpedLumaSadThresh) ||
                    (res.rawLumaSad * e > pcCut.rawLumaSadThresh && res.mvDivergence > pcCut.mvDivergenceThresh);

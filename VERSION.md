@@ -19,10 +19,12 @@ Speed (RTX 3090, 1080p, `Balanced`, `Auto` backend: 7.0 ms per generated frame b
 Fixes:
 
 - Fast pans in extrapolation no longer leave a black band at the edge of the screen. Where neither frame covers a pixel and nothing valid lies within 32 pixels, the output continues the edge of the frame along the motion.
+- A small, very bright source in linear HDR (sun, muzzle flash) no longer triggers false scene cuts. The scene-cut statistics average the 1/16 luminance limited to 2 exposure-normalized units (`kSceneCutMaxLuma`, five times the reference level). The thresholds keep their values and their meaning.
 
 To check when upgrading:
 
 - In a hole (neither frame covers the pixel) `lastWarp0Buffer()` / `lastWarp1Buffer()` hold that last-resort color instead of black; the hole is still marked by -1 in `lastWarp1Buffer()`'s fourth channel. The other pixels are unchanged.
+- The luminance fields of `SceneCutStats` / `CynfiSceneCutGpuResult` are averages of that limited luminance. Pairs whose 1/16 luminance stays below the limit report the same values as before.
 - `VkNfiSession::kSceneCutStatsBytes` is 36 (was 32) and `CynfiSceneCutGpuResult` ends with `exposureScale`.
 - The fourth channel of `lastWarp0Buffer()` / `lastWarp1Buffer()` is no longer alpha: analytical visibility, and visible depth (-1 for a hole).
 - 20 SPIR-V programs: `warp_resolve_win` no longer exists. Hosts that ship the SPIR-V must rebuild all of it.
