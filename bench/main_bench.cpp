@@ -146,6 +146,35 @@ StageTimingsMs measureTimings(const cynfi::vk::StandaloneVkDevice& dev,
     return {median(tFlow), median(tWarp), median(tBlend), median(tUi)};
 }
 
+// Median time of recordPrepareFlow over a stream of frames, with or without frame IDs. The stream goes
+// back and forth between the two frames of `in`, every new image with its own ID.
+double measureStreamedFlowMs(const cynfi::vk::StandaloneVkDevice& dev, cynfi::vk::VkNfiSession& sess,
+                             const cynfi::vk::VkFrameInputs& in, bool withIds, uint32_t iters) {
+    auto prof = cynfi::vk::VkTimestampProfiler::create(dev.ctx, 2);
+    if (!prof.ok()) return 0.0;
+    const cynfi::vk::VkStageTimestampSlots ts{&prof.value(), 0u};
+    cynfi::vk::VkFrameInputs back = in;
+    std::swap(back.color0, back.color1);
+    std::swap(back.depth0, back.depth1);
+    std::swap(back.mv0To1, back.mv1To0);
+    std::vector<double> ms;
+    for (uint32_t i = 0; i < iters + 4u; ++i) {
+        cynfi::vk::VkFrameInputs pair = (i % 2u == 0u) ? in : back;
+        pair.frameId0 = withIds ? 1000u + i : 0u;
+        pair.frameId1 = withIds ? 1001u + i : 0u;
+        (void)cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            prof.value().reset(cmd, 2u);
+            if (auto st = sess.recordPrepareFlow(cmd, pair, &ts); !st.ok()) {
+                std::cerr << "[cynfi-bench] record failed: " << st.message << "\n";
+            }
+        });
+        const auto ticks = prof.value().readResults(2u);
+        if (ticks.ok() && i >= 4u) ms.push_back(prof.value().ticksToMs(ticks.value()[0], ticks.value()[1]));
+    }
+    std::sort(ms.begin(), ms.end());
+    return ms.empty() ? 0.0 : ms[ms.size() / 2];
+}
+
 void dumpComparisonImages(const cynfi::vk::StandaloneVkDevice& dev,
                           const std::filesystem::path& dumpDir,
                           const cynfi::NfiModelPackage& pkg) {
@@ -441,6 +470,13 @@ int main(int argc, char** argv) {
         si.enableTraining = false;
         si.config.warp.extrapMaxSafeFlowPx = 320.0f; // Scale guardrail cleanly for 1080p/1440p benchmarks
         auto sess = valueOrExit(cynfi::vk::VkNfiSession::create(dev.ctx, si), "sess");
+
+        std::cout << "Streamed flow (ms): " << std::fixed << std::setprecision(3)
+                  << measureStreamedFlowMs(dev, sess, vkIn, false, 4u * iters) << " without frame IDs, "
+                  << measureStreamedFlowMs(dev, sess, vkIn, true, 4u * iters) << " with frame IDs\n";
+        std::cout << "Session memory: " << std::setprecision(1)
+                  << static_cast<double>(sess.allocatedDeviceMemoryBytes()) / static_cast<double>(N)
+                  << " bytes per pixel\n" << std::flush;
 
         const bool isFastGpu = (caps.supportsCoopVec || caps.deviceName.find("RTX") != std::string::npos);
 

@@ -93,6 +93,15 @@ struct VkFrameInputs {
     BufferSlice mvPrev1To0{};      // Optional (Extrap acceleration)
     BufferSlice uiOverlay{};       // Optional (HUD RGBA overlay)
     bool        uiPremultiplied = false;
+
+    // Optional host IDs of color0 / color1 (0 = unknown, never reused), as in CpuFrameInputs. An ID
+    // names one image content: when frameId0 equals the previous call's frameId1 (streaming
+    // (I0,I1) -> (I1,I2)), or a call repeats the same IDs, recordPrepareFlow keeps the luma pyramids it
+    // already recorded instead of building them again. The reuse follows the RECORDING order: submit the
+    // command buffers in the order they were recorded, and after discarding one that holds a
+    // recordPrepareFlow (or resubmitting an older one), give 0 for both IDs of the next pair.
+    uint64_t    frameId0 = 0;
+    uint64_t    frameId1 = 0;
 };
 
 // Optional GPU timestamp query slots recorded per stage when a profiler is passed.
@@ -264,6 +273,9 @@ public:
     [[nodiscard]] const cynnl::vk::VkNetwork* network(NfiNetworkSlot slot) const noexcept;
     [[nodiscard]] bool     hasInterpNetwork() const noexcept;
     [[nodiscard]] bool     hasExtrapNetwork() const noexcept;
+    // Luma pyramids recorded since creation (2 per frame pair without frame IDs, fewer when
+    // VkFrameInputs::frameId0/1 let the session reuse them).
+    [[nodiscard]] uint32_t pyramidBuildCount() const noexcept;
     [[nodiscard]] uint64_t allocatedDeviceMemoryBytes() const noexcept;
 
 private:

@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace cynfi::vk {
@@ -197,6 +198,8 @@ struct VkNfiSession::Impl : cynnl::HostAllocated {
     bool deterministicTraining = false;
     bool weightsFrozen = false;
     bool exposureMeasured = false; // a recordPrepareFlow wrote sceneCutBuf
+    uint64_t pyrId0 = 0, pyrId1 = 0; // VkFrameInputs::frameId0/1 of luma0_* / luma1_*, 0 = unknown
+    uint32_t pyramidBuilds = 0;
 
     // SPIR-V of one of CyNFI's programs: the host's source first, then the embedded copy.
     std::span<const uint32_t> program(const char* name) const {
@@ -221,7 +224,7 @@ struct VkNfiSession::Impl : cynnl::HostAllocated {
 
     // Intermediate VRAM buffers
     GpuBuffer dummyBuf;
-    GpuBuffer luma0_4, luma0_8, luma0_16;
+    GpuBuffer luma0_4, luma0_8, luma0_16; // I0 and I1 of the pair: swapped when the old I1 is the new I0
     GpuBuffer luma1_4, luma1_8, luma1_16;
     GpuBuffer sceneCutBuf;
 
@@ -244,6 +247,16 @@ struct VkNfiSession::Impl : cynnl::HostAllocated {
     GpuBuffer trainCtxBuf;   // 44 floats per pixel, see nfi_train_kernels.slang storeContext
     GpuBuffer trainOutGradBuf;
     GpuBuffer trainLossU32Buf;
+
+    // A recording that fails is discarded by the host, and its pyramids with it: forget their IDs
+    // unless the function reaches its end.
+    struct FrameIdGuard {
+        Impl& impl;
+        bool recorded = false;
+        ~FrameIdGuard() {
+            if (!recorded) impl.pyrId0 = impl.pyrId1 = 0u;
+        }
+    };
 
     NetSlot& slot(bool isExtrap) noexcept { return isExtrap ? extrap : interp; }
     const NetSlot& slot(bool isExtrap) const noexcept { return isExtrap ? extrap : interp; }
@@ -837,6 +850,7 @@ Status VkNfiSession::recordPrepareFlow(VkCommandBuffer cmd,
     auto& I = *impl_;
     const auto& ctx = I.ctx;
     const uint32_t W = I.width, H = I.height;
+    Impl::FrameIdGuard ids{I};
     if (auto st = I.checkFrameInputs(inputs); !st.ok()) {
         return Status::error(st.code, "recordPrepareFlow: " + st.message);
     }
@@ -853,15 +867,45 @@ Status VkNfiSession::recordPrepareFlow(VkCommandBuffer cmd,
         return I.run(I.kLumaDown2, cmd, bufs, Down2PC{sw, sh, dw, dh}, divUp(dw, 16u), divUp(dh, 16u));
     };
 
-    if (auto st = down4(inputs.color0, I.luma0_4.slice()); !st.ok()) return st;
-    if (auto st = down4(inputs.color1, I.luma1_4.slice()); !st.ok()) return st;
-    ctx.barrierComputeToCompute(cmd);
-    if (auto st = down2(I.luma0_4.slice(), I.luma0_8.slice(), I.w4, I.h4, I.w8, I.h8); !st.ok()) return st;
-    if (auto st = down2(I.luma1_4.slice(), I.luma1_8.slice(), I.w4, I.h4, I.w8, I.h8); !st.ok()) return st;
-    ctx.barrierComputeToCompute(cmd);
-    if (auto st = down2(I.luma0_8.slice(), I.luma0_16.slice(), I.w8, I.h8, I.w16, I.h16); !st.ok()) return st;
-    if (auto st = down2(I.luma1_8.slice(), I.luma1_16.slice(), I.w8, I.h8, I.w16, I.h16); !st.ok()) return st;
-    ctx.barrierComputeToCompute(cmd);
+    // Streaming reuse, same rule as CpuNfiSession: a pyramid is kept when the host gives the same
+    // non-zero frame ID (I1 of the previous pair becomes I0 of this one). The barrier that ends every
+    // recording orders these writes after the previous frames' reads.
+    const uint64_t id0 = inputs.frameId0;
+    const uint64_t id1 = inputs.frameId1;
+    if (id0 != 0u && id0 == I.pyrId1 && id0 != I.pyrId0) {
+        std::swap(I.luma0_4, I.luma1_4);
+        std::swap(I.luma0_8, I.luma1_8);
+        std::swap(I.luma0_16, I.luma1_16);
+        std::swap(I.pyrId0, I.pyrId1);
+    }
+    const bool build0 = (id0 == 0u || id0 != I.pyrId0);
+    const bool build1 = (id1 == 0u || id1 != I.pyrId1 || id1 == id0);
+    if (build0 || build1) {
+        if (build0) {
+            if (auto st = down4(inputs.color0, I.luma0_4.slice()); !st.ok()) return st;
+        }
+        if (build1) {
+            if (auto st = down4(inputs.color1, I.luma1_4.slice()); !st.ok()) return st;
+        }
+        ctx.barrierComputeToCompute(cmd);
+        if (build0) {
+            if (auto st = down2(I.luma0_4.slice(), I.luma0_8.slice(), I.w4, I.h4, I.w8, I.h8); !st.ok()) return st;
+        }
+        if (build1) {
+            if (auto st = down2(I.luma1_4.slice(), I.luma1_8.slice(), I.w4, I.h4, I.w8, I.h8); !st.ok()) return st;
+        }
+        ctx.barrierComputeToCompute(cmd);
+        if (build0) {
+            if (auto st = down2(I.luma0_8.slice(), I.luma0_16.slice(), I.w8, I.h8, I.w16, I.h16); !st.ok()) return st;
+        }
+        if (build1) {
+            if (auto st = down2(I.luma1_8.slice(), I.luma1_16.slice(), I.w8, I.h8, I.w16, I.h16); !st.ok()) return st;
+        }
+        ctx.barrierComputeToCompute(cmd);
+        I.pyramidBuilds += (build0 ? 1u : 0u) + (build1 ? 1u : 0u);
+    }
+    I.pyrId0 = id0;
+    I.pyrId1 = (id1 != id0) ? id1 : 0u;
 
     // 1B: SceneCutDetector (single 64-thread reduction workgroup)
     {
@@ -969,6 +1013,7 @@ Status VkNfiSession::recordPrepareFlow(VkCommandBuffer cmd,
     ctx.barrierComputeToCompute(cmd);
 
     if (ts && ts->profiler) ts->profiler->writeTimestamp(cmd, ts->baseQuery + 1u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    ids.recorded = true;
     return Status::success();
 }
 
@@ -983,6 +1028,7 @@ Status VkNfiSession::recordSynthesizeFrame(VkCommandBuffer cmd,
     auto& I = *impl_;
     const auto& ctx = I.ctx;
     const uint32_t W = I.width, H = I.height, N = W * H;
+    Impl::FrameIdGuard ids{I}; // the discarded command buffer may hold this pair's recordPrepareFlow
     if (auto st = I.checkFrameInputs(inputs); !st.ok()) {
         return Status::error(st.code, "recordSynthesizeFrame: " + st.message);
     }
@@ -1115,6 +1161,7 @@ Status VkNfiSession::recordSynthesizeFrame(VkCommandBuffer cmd,
         ctx.barrierComputeToCompute(cmd);
     }
     if (ts && ts->profiler) ts->profiler->writeTimestamp(cmd, ts->baseQuery + 7u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    ids.recorded = true;
     return Status::success();
 }
 
@@ -1320,6 +1367,7 @@ const cynnl::vk::VkNetwork* VkNfiSession::network(NfiNetworkSlot slot) const noe
 }
 bool     VkNfiSession::hasInterpNetwork() const noexcept { return impl_->interp.hasWeights; }
 bool     VkNfiSession::hasExtrapNetwork() const noexcept { return impl_->extrap.hasWeights; }
+uint32_t VkNfiSession::pyramidBuildCount() const noexcept { return impl_->pyramidBuilds; }
 uint64_t VkNfiSession::allocatedDeviceMemoryBytes() const noexcept {
     uint64_t total = impl_->allocatedDeviceBytes;
     if (impl_->interp.net.has_value()) total += impl_->interp.net->allocatedDeviceMemoryBytes();

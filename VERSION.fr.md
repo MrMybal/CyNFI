@@ -15,6 +15,7 @@ Vitesse (RTX 3090, 1080p, `Balanced`, backend `Auto` : 7,0 ms par image génér�
 - Mélange CoopVec spécialisé par largeur cachée : compilation des pipelines plus courte et évaluation plus rapide.
 - Résolution et collecte de la reprojection fusionnées en une passe, sans les tampons intermédiaires par pixel ; le mélange lit ses voisinages de visibilité et de profondeur dans les couleurs reprojetées.
 - La recherche photométrique précharge sa fenêtre, sur CPU et GPU.
+- Suite d’images Vulkan : `VkFrameInputs::frameId0` / `frameId1` (facultatifs, comme ceux de la session CPU) permettent à `recordPrepareFlow` de garder la pyramide de luminance de l’image précédente au lieu de la reconstruire (étape du flot en 1080p : 0,83 ms sans identifiants, 0,79 ms avec). `pyramidBuildCount()` donne le nombre de pyramides enregistrées.
 
 Corrections :
 

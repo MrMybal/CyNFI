@@ -765,6 +765,99 @@ TEST_CASE("Vulkan CPU vs GPU parity: holes past the reach of the wide fill") {
     checkNoValidationErrors(dev);
 }
 
+TEST_CASE("Vulkan streaming frame IDs reuse the luma pyramid without changing the output") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+
+    cynfi::SyntheticSceneConfig sc{};
+    sc.width = 192;
+    sc.height = 108;
+    const uint32_t N = sc.width * sc.height;
+    struct GpuFrame { cynfi::vk::GpuBuffer color, depth, mvNext, mvPrev; };
+    std::vector<GpuFrame> frames;
+    for (int i = 0; i < 5; ++i) {
+        const auto f = cynfi::renderSyntheticScene3D(0.5f + static_cast<float>(i), sc);
+        auto c = uploadVecToGpu<cynfi::Float4>(dev, f.color);    REQUIRE(c.ok());
+        auto d = uploadVecToGpu<float>(dev, f.depth);            REQUIRE(d.ok());
+        auto n = uploadVecToGpu<cynfi::Float2>(dev, f.mvToNext); REQUIRE(n.ok());
+        auto p = uploadVecToGpu<cynfi::Float2>(dev, f.mvToPrev); REQUIRE(p.ok());
+        frames.push_back({std::move(c.value()), std::move(d.value()), std::move(n.value()), std::move(p.value())});
+    }
+    // Pair (i, j) of the sequence; IDs 100 + index when streaming.
+    const auto pair = [&](int i, bool withIds) {
+        cynfi::vk::VkFrameInputs in{};
+        in.color0 = frames[i].color.slice();
+        in.color1 = frames[i + 1].color.slice();
+        in.depth0 = frames[i].depth.slice();
+        in.depth1 = frames[i + 1].depth.slice();
+        in.mv0To1 = frames[i].mvNext.slice();
+        in.mv1To0 = frames[i + 1].mvPrev.slice();
+        if (withIds) {
+            in.frameId0 = 100u + static_cast<uint64_t>(i);
+            in.frameId1 = 101u + static_cast<uint64_t>(i);
+        }
+        return in;
+    };
+    cynfi::vk::VkNfiSessionCreateInfo si{};
+    si.shaderSource = dev.nfiSource();
+    si.width = sc.width;
+    si.height = sc.height;
+    si.backend = cynfi::Backend::Analytical;
+    auto plain = cynfi::vk::VkNfiSession::create(dev.ctx, si);    REQUIRE(plain.ok());
+    auto streamed = cynfi::vk::VkNfiSession::create(dev.ctx, si); REQUIRE(streamed.ok());
+    auto bOut = cynfi::vk::GpuBuffer::create(dev.ctx, N * sizeof(cynfi::Float4),
+                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    REQUIRE(bOut.ok());
+    const auto generate = [&](cynfi::vk::VkNfiSession& s, const cynfi::vk::VkFrameInputs& in, float t) {
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            CHECK(s.recordGenerateFrame(cmd, in, {cynfi::GenerationMode::Interpolation, t}, bOut.value().slice()).ok());
+        }).ok());
+        auto out = downloadVecFromGpu<cynfi::Float4>(dev, bOut.value().slice(), N);
+        REQUIRE(out.ok());
+        return std::move(out.value());
+    };
+    const auto same = [&](const std::vector<cynfi::Float4>& a, const std::vector<cynfi::Float4>& b) {
+        return std::memcmp(a.data(), b.data(), a.size() * sizeof(cynfi::Float4)) == 0;
+    };
+
+    std::vector<cynfi::Float4> ref;
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        ref = generate(plain.value(), pair(i, false), 0.5f);
+        CHECK(same(generate(streamed.value(), pair(i, true), 0.5f), ref));
+    }
+    CHECK(plain.value().pyramidBuildCount() == 8u);
+    CHECK(streamed.value().pyramidBuildCount() == 5u); // 2 for the first pair, then 1 per new frame
+    // The same pair again (e.g. a second fraction) builds nothing.
+    ref = generate(plain.value(), pair(3, false), 0.25f);
+    CHECK(same(generate(streamed.value(), pair(3, true), 0.25f), ref));
+    CHECK(streamed.value().pyramidBuildCount() == 5u);
+
+    // A recording that fails is discarded, the pyramids it recorded included: nothing is reused after it.
+    REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer) {
+        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ai.commandPool = dev.commandPool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        VkCommandBuffer lost = VK_NULL_HANDLE;
+        REQUIRE(dev.ctx.table().vkAllocateCommandBuffers(dev.ctx.device(), &ai, &lost) == VK_SUCCESS);
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        REQUIRE(dev.ctx.table().vkBeginCommandBuffer(lost, &bi) == VK_SUCCESS);
+        cynfi::vk::BufferSlice tooSmall = bOut.value().slice();
+        tooSmall.size = 16;
+        CHECK_FALSE(streamed.value().recordGenerateFrame(lost, pair(0, true), {cynfi::GenerationMode::Interpolation, 0.5f},
+                                                         tooSmall).ok());
+        REQUIRE(dev.ctx.table().vkEndCommandBuffer(lost) == VK_SUCCESS);
+        dev.ctx.table().vkFreeCommandBuffers(dev.ctx.device(), dev.commandPool, 1, &lost); // never submitted
+    }).ok());
+    ref = generate(plain.value(), pair(0, false), 0.5f);
+    CHECK(same(generate(streamed.value(), pair(0, true), 0.5f), ref));
+    checkNoValidationErrors(dev);
+}
+
 TEST_CASE("Vulkan CPU vs GPU parity: scene-cut statistics with a very bright source") {
     auto devRes = makeTestDevice();
     INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));

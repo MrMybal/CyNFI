@@ -15,6 +15,7 @@ Speed (RTX 3090, 1080p, `Balanced`, `Auto` backend: 7.0 ms per generated frame b
 - CoopVec blend specialized per hidden width: shorter pipeline compilation and faster evaluation.
 - Warp resolve and gather merged into one pass, without the intermediate per-pixel buffers; the blend reads its visibility and depth neighborhoods from the warped colors.
 - Photometric search preloads its window on the CPU and the GPU.
+- Vulkan frame streaming: `VkFrameInputs::frameId0` / `frameId1` (optional, like the CPU session's) let `recordPrepareFlow` keep the luminance pyramid of the previous frame instead of building it again (flow stage at 1080p: 0.83 ms without IDs, 0.79 ms with them). `pyramidBuildCount()` reports the pyramids recorded.
 
 Fixes:
 
