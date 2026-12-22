@@ -25,6 +25,7 @@ Corrections :
 - Un seul vecteur de mouvement corrompu ne coupe plus l’extrapolation de toute l’image. Le garde-fou exige maintenant plus de 1 % des pixels au-dessus de sa limite, et la limite suit la largeur de l’image.
 - `VkNfiSession` ne refuse plus un GPU sans arithmétique de sous-groupe, sauf si l’entraînement est activé : les programmes de génération d’images ne l’utilisent plus.
 - `saveCynfiFile` et `writePpm` écrivent un fichier temporaire, le vérifient puis le renomment à la place de la cible. Un disque plein ou un plantage ne détruit plus l’ancien modèle, et un fichier tronqué n’est plus annoncé comme un succès.
+- `recordTrainStepFromWarp` et `recordDownloadNetwork` renvoient `InvalidArgument` pour un réseau préparé (`prepareNetwork`) mais jamais envoyé, au lieu d’utiliser des poids indéfinis.
 
 À vérifier lors d’une mise à jour :
 

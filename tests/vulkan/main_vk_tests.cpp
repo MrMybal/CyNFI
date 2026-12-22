@@ -1683,6 +1683,19 @@ TEST_CASE("Vulkan host contract: record transfers, frozen weights, forced common
         auto sessTRes = cynfi::vk::VkNfiSession::create(dev.ctx, infoT);
         REQUIRE(sessTRes.ok());
         auto& sessT = sessTRes.value();
+        // Prepared but not uploaded: no weights to train or to download yet.
+        REQUIRE(sessT.prepareNetwork(NfiNetworkSlot::Interp, cpuNet.config()).ok());
+        REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+            CHECK(sessT.recordTrainStepFromWarp(cmd, sessT.lastWarp0Buffer(), sessT.lastWarp1Buffer(),
+                                                sessT.lastWarpAuxBuffer(), bGt.value().slice(), 0.5f,
+                                                cynfi::GenerationMode::Interpolation, {}).code ==
+                  cynfi::StatusCode::InvalidArgument);
+            auto stg = makeHostStaging(dev, sessT.downloadStagingBytes(NfiNetworkSlot::Interp),
+                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            REQUIRE(stg != nullptr);
+            CHECK(sessT.recordDownloadNetwork(cmd, NfiNetworkSlot::Interp, stg->buf.slice()).code ==
+                  cynfi::StatusCode::InvalidArgument);
+        }).ok());
         REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, sessT,
                                              NfiNetworkSlot::Interp, cpuNet).ok());
         const auto before = renderFrame(sessT);

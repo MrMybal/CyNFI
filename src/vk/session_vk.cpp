@@ -719,7 +719,9 @@ Status VkNfiSession::recordUploadNetwork(VkCommandBuffer cmd, NfiNetworkSlot slo
 
 Status VkNfiSession::recordDownloadNetwork(VkCommandBuffer cmd, NfiNetworkSlot slot, BufferSlice staging) const {
     const auto& s = impl_->slot(isExtrapSlot(slot));
-    if (!s.net.has_value()) return Status::error(StatusCode::InvalidArgument, "recordDownloadNetwork: no GPU network in this slot");
+    if (!s.net.has_value() || !s.hasWeights) {
+        return Status::error(StatusCode::InvalidArgument, "recordDownloadNetwork: upload a network to this slot first");
+    }
     return s.net->recordDownloadToCpu(cmd, staging);
 }
 
@@ -1243,7 +1245,7 @@ Status VkNfiSession::recordTrainStepFromWarp(VkCommandBuffer cmd,
     const uint32_t N = static_cast<uint32_t>(pixels);
     const bool isExtrap = (mode == GenerationMode::Extrapolation);
     Impl::NetSlot& s = I.slot(isExtrap);
-    if (!s.net.has_value()) {
+    if (!s.net.has_value() || !s.hasWeights) { // prepareNetwork alone leaves the weights undefined
         return Status::error(StatusCode::InvalidArgument, "recordTrainStepFromWarp: upload a network for this mode first");
     }
     auto& net = *s.net;

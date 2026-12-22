@@ -25,6 +25,7 @@ Fixes:
 - One corrupt motion vector no longer disables extrapolation for the whole frame. The guardrail now needs more than 1 % of the pixels above its limit, and the limit follows the width of the frame.
 - `VkNfiSession` no longer refuses a GPU without subgroup arithmetic, unless training is enabled: the frame generation programs do not use it anymore.
 - `saveCynfiFile` and `writePpm` write a temporary file, check it and rename it over the target. A full disk or a crash no longer destroys the previous model, and a truncated file is no longer reported as a success.
+- `recordTrainStepFromWarp` and `recordDownloadNetwork` return `InvalidArgument` for a network that was prepared (`prepareNetwork`) but never uploaded, instead of using undefined weights.
 
 To check when upgrading:
 
