@@ -218,8 +218,8 @@ public CynfiPixelBaseInfo cynfiEvalPixelBase<let kPackedBase : bool = false>(
         info.valid = (w1.w >= 0.0);
         info.visM  = w0.w;
         info.depth = info.valid ? w1.w : 1.0;
-        // No test on valid: mainWarpGather leaves both colours at 0 in a hole, and a branch here keeps
-        // the driver from removing the neighbour reads whose result is not used (measured: 4x slower).
+        // No test on valid: callers ignore the colour of a hole, and a branch here keeps the driver
+        // from removing the neighbour reads whose result is not used (measured: 4x slower).
         info.color = lerp(w0.xyz, w1.xyz, info.visM);
     } else {
         CynfiBaseVisibility v = cynfiBaseVisibility(gAux[idx], tOrDt, isExtrap, depthOcclusionEps);
@@ -417,7 +417,8 @@ public float3 cynfiGatherWideBackgroundFill<let kPackedBase : bool = false>(
             return sumC / max(sumW, 1e-6);
         }
     }
-    return float3(0.0, 0.0, 0.0);
+    // Nothing within 32 px: mainWarpGather left the continued frame edge in the hole (never black).
+    return gWarp1[y * width + x].xyz;
 }
 
 public void cynfiExtractFeaturesAndContext<let kPackedBase : bool = false>(

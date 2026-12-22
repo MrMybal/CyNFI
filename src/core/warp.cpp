@@ -216,10 +216,13 @@ inline bool bothDepths(const CpuFrameInputs& in, size_t N) noexcept {
     return in.depth0.size() >= N && in.depth1.size() >= N;
 }
 
+// fraction: t (interpolation) or dt (extrapolation), clamped by the caller.
 void splatBothStreams(const CpuFrameInputs& inputs,
                       const HybridFlowResult& flow,
                       std::span<const Float2> disp0,
                       std::span<const Float2> disp1,
+                      bool isExtrap,
+                      float fraction,
                       WarpResult& outWarp) {
     const uint32_t W = inputs.width;
     const uint32_t H = inputs.height;
@@ -245,6 +248,23 @@ void splatBothStreams(const CpuFrameInputs& inputs,
                 std::max(sc.mag0[i], sc.mag1[i]),
                 std::max(sc.pw0[i], sc.pw1[i])
             };
+            if (sc.v0[i] < 0.5f && sc.v1[i] < 0.5f) {
+                // Neither frame covers this pixel. Leave in both colours what the frames show where the
+                // pixel's own motion comes from, clamped to the frame (so past a border: the border,
+                // continued). Last resort of the wide fill, whose reach is 32 px; a hole otherwise only
+                // reads its neighbours. Same as mainWarpGather in warp_z.slang.
+                const float px = static_cast<float>(i % W);
+                const float py = static_cast<float>(i / W);
+                Float4 c = sampleColorBilinear(inputs.color1, W, H, px - disp1[i].x, py - disp1[i].y);
+                if (!isExtrap) {
+                    const Float4 a = sampleColorBilinear(inputs.color0, W, H, px - disp0[i].x, py - disp0[i].y);
+                    c.r = a.r + fraction * (c.r - a.r);
+                    c.g = a.g + fraction * (c.g - a.g);
+                    c.b = a.b + fraction * (c.b - a.b);
+                }
+                outWarp.warp0[i] = c;
+                outWarp.warp1[i] = c;
+            }
         }
     }, 4096u);
 }
@@ -266,7 +286,7 @@ void bidirWarpZCpu(const CpuFrameInputs& inputs,
         sc.disp0[i] = {flow.flow0To1[i].x * tc, flow.flow0To1[i].y * tc};
         sc.disp1[i] = {flow.flow1To0[i].x * (1.0f - tc), flow.flow1To0[i].y * (1.0f - tc)};
     }
-    splatBothStreams(inputs, flow, sc.disp0, sc.disp1, outWarp);
+    splatBothStreams(inputs, flow, sc.disp0, sc.disp1, false, tc, outWarp);
 }
 
 void extrapWarpZCpu(const CpuFrameInputs& inputs,
@@ -307,7 +327,7 @@ void extrapWarpZCpu(const CpuFrameInputs& inputs,
             sc.disp0[i] = {flow.flow0To1[i].x * (1.0f + dtc), flow.flow0To1[i].y * (1.0f + dtc)};
         }
     }
-    splatBothStreams(inputs, flow, sc.disp0, sc.disp1, outWarp);
+    splatBothStreams(inputs, flow, sc.disp0, sc.disp1, true, dtc, outWarp);
 }
 
 } // namespace cynfi

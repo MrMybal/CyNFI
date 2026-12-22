@@ -16,8 +16,13 @@ Vitesse (RTX 3090, 1080p, `Balanced`, backend `Auto` : 7,0 ms par image génér�
 - Résolution et collecte de la reprojection fusionnées en une passe, sans les tampons intermédiaires par pixel ; le mélange lit ses voisinages de visibilité et de profondeur dans les couleurs reprojetées.
 - La recherche photométrique précharge sa fenêtre, sur CPU et GPU.
 
+Corrections :
+
+- Un panoramique rapide en extrapolation ne laisse plus de bande noire au bord de l’écran. Quand aucune des deux images ne couvre un pixel et que rien de valide ne se trouve à moins de 32 pixels, la sortie prolonge le bord de l’image le long du mouvement.
+
 À vérifier lors d’une mise à jour :
 
+- Dans un trou (aucune des deux images ne couvre le pixel), `lastWarp0Buffer()` / `lastWarp1Buffer()` contiennent cette couleur de dernier recours au lieu du noir ; le trou reste marqué par -1 dans le quatrième canal de `lastWarp1Buffer()`. Les autres pixels sont inchangés.
 - `VkNfiSession::kSceneCutStatsBytes` vaut 36 (au lieu de 32) et `CynfiSceneCutGpuResult` se termine par `exposureScale`.
 - Le quatrième canal de `lastWarp0Buffer()` / `lastWarp1Buffer()` n’est plus un alpha : visibilité analytique, et profondeur visible (-1 pour un trou).
 - 20 programmes SPIR-V : `warp_resolve_win` n’existe plus. Un hôte qui distribue le SPIR-V doit tout recompiler.

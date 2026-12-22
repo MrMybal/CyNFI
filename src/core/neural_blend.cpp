@@ -306,7 +306,8 @@ Float3 gatherWideBackgroundFill(const WarpResult& warp,
             return {sumC.x * invW, sumC.y * invW, sumC.z * invW};
         }
     }
-    return {0.0f, 0.0f, 0.0f};
+    // Nothing within 32 px: the warp left the continued frame edge in the hole (never black).
+    return toFloat3(warp.warp1[static_cast<size_t>(y) * warp.width + x]);
 }
 
 // Multi-scale gathers and the (c0Safe, c1Safe, visibility) candidate pair of pixel (x, y): all the

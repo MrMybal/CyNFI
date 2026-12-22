@@ -16,8 +16,13 @@ Speed (RTX 3090, 1080p, `Balanced`, `Auto` backend: 7.0 ms per generated frame b
 - Warp resolve and gather merged into one pass, without the intermediate per-pixel buffers; the blend reads its visibility and depth neighborhoods from the warped colors.
 - Photometric search preloads its window on the CPU and the GPU.
 
+Fixes:
+
+- Fast pans in extrapolation no longer leave a black band at the edge of the screen. Where neither frame covers a pixel and nothing valid lies within 32 pixels, the output continues the edge of the frame along the motion.
+
 To check when upgrading:
 
+- In a hole (neither frame covers the pixel) `lastWarp0Buffer()` / `lastWarp1Buffer()` hold that last-resort color instead of black; the hole is still marked by -1 in `lastWarp1Buffer()`'s fourth channel. The other pixels are unchanged.
 - `VkNfiSession::kSceneCutStatsBytes` is 36 (was 32) and `CynfiSceneCutGpuResult` ends with `exposureScale`.
 - The fourth channel of `lastWarp0Buffer()` / `lastWarp1Buffer()` is no longer alpha: analytical visibility, and visible depth (-1 for a hole).
 - 20 SPIR-V programs: `warp_resolve_win` no longer exists. Hosts that ship the SPIR-V must rebuild all of it.

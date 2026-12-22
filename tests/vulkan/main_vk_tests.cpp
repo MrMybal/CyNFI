@@ -653,6 +653,117 @@ TEST_CASE("Vulkan CPU vs GPU parity: exposure, extrapolation, search radius, kep
     checkNoValidationErrors(dev);
 }
 
+TEST_CASE("Vulkan CPU vs GPU parity: holes past the reach of the wide fill") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+    const auto& caps = dev.ctx.capabilities();
+
+    constexpr uint32_t W = 320, H = 64, N = W * H;
+    const auto world = [](float x, float y) { // smooth, never close to black
+        const float v = 0.35f + 0.10f * std::sin(x * 0.05f) + 0.08f * std::sin(y * 0.07f + x * 0.011f);
+        return cynfi::Float4{v, 0.9f * v, 0.8f * v, 1.0f};
+    };
+    auto netRes = cynnl::CpuNetwork::create(cynfi::makeNfiNetworkConfig(cynfi::NfiPreset::Balanced, 321));
+    REQUIRE(netRes.ok());
+
+    cynfi::NfiPipelineConfig cfg{};
+    cfg.opticalFlow.refineEngineMotionVectors = false;
+    cfg.warp.extrapMaxSafeFlowPx = 100000.0f; // the guardrail would replace the frame by I1
+    cfg.sceneCut = {1e9f, 1e9f, 1e9f, 1e9f};  // the pans below cover a large part of a small frame
+
+    cynfi::vk::VkNfiSessionCreateInfo vkInfo{};
+    vkInfo.shaderSource = dev.nfiSource();
+    vkInfo.width = W;
+    vkInfo.height = H;
+    vkInfo.backend = cynfi::Backend::Analytical;
+    vkInfo.config = cfg;
+    auto vkSessRes = cynfi::vk::VkNfiSession::create(dev.ctx, vkInfo);
+    REQUIRE(vkSessRes.ok());
+    auto& vkSess = vkSessRes.value();
+    for (auto slot : {cynfi::vk::NfiNetworkSlot::Interp, cynfi::vk::NfiNetworkSlot::Extrap}) {
+        REQUIRE(cynfi::vk::uploadNetworkSync(dev.ctx, dev.computeQueue, dev.commandPool, vkSess, slot, netRes.value()).ok());
+    }
+    auto bOutRes = cynfi::vk::GpuBuffer::create(dev.ctx, N * sizeof(cynfi::Float4),
+                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    REQUIRE(bOutRes.ok());
+
+    struct HoleCase {
+        const char* name;
+        cynfi::GenerationMode mode;
+        float fraction;
+        cynfi::Float2 mv01, mv10;
+    };
+    const HoleCase cases[] = {
+        {"extrap, pan right", cynfi::GenerationMode::Extrapolation, 0.75f, {130.0f, 0.0f}, {-130.0f, 0.0f}},
+        {"extrap, pan left and up", cynfi::GenerationMode::Extrapolation, 0.5f, {-150.0f, -9.0f}, {150.0f, 9.0f}},
+        // Contradictory vectors: both frames leave the same side empty.
+        {"interp, both frames leave", cynfi::GenerationMode::Interpolation, 0.25f, {240.0f, 0.0f}, {80.0f, 0.0f}},
+    };
+    const auto inlineCompat = cynnl::vk::queryInlineCompatibility(netRes.value().config(), caps);
+    for (const auto& c : cases) {
+        CAPTURE(c.name);
+        std::vector<cynfi::Float4> col0(N), col1(N), cpuAna(N), cpuNeural(N);
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                col0[y * W + x] = world(static_cast<float>(x), static_cast<float>(y));
+                col1[y * W + x] = world(static_cast<float>(x) - c.mv01.x, static_cast<float>(y) - c.mv01.y);
+            }
+        }
+        const std::vector<cynfi::Float2> mv01(N, c.mv01), mv10(N, c.mv10);
+        cynfi::CpuFrameInputs cpuIn{};
+        cpuIn.width = W;
+        cpuIn.height = H;
+        cpuIn.color0 = col0;
+        cpuIn.color1 = col1;
+        cpuIn.mv0To1 = mv01;
+        cpuIn.mv1To0 = mv10;
+        cynfi::CpuNfiSessionCreateInfo cpuInfo{};
+        cpuInfo.config = cfg;
+        auto cpuSess = cynfi::CpuNfiSession::create(cpuInfo);
+        REQUIRE(cpuSess.ok());
+        REQUIRE(cpuSess.value().generateFrame(cpuIn, {c.mode, c.fraction}, cpuAna).ok());
+        cynfi::runNeuralBlendCpu(cpuSess.value().lastWarp(), c.fraction, c.mode, cfg.warp, netRes.value(), true,
+                                 cynnl::CpuPrecisionMode::Fp32, cpuNeural);
+
+        auto bCol0 = uploadVecToGpu<cynfi::Float4>(dev, col0); REQUIRE(bCol0.ok());
+        auto bCol1 = uploadVecToGpu<cynfi::Float4>(dev, col1); REQUIRE(bCol1.ok());
+        auto bMv01 = uploadVecToGpu<cynfi::Float2>(dev, mv01); REQUIRE(bMv01.ok());
+        auto bMv10 = uploadVecToGpu<cynfi::Float2>(dev, mv10); REQUIRE(bMv10.ok());
+        cynfi::vk::VkFrameInputs vkIn{};
+        vkIn.color0 = bCol0.value().slice();
+        vkIn.color1 = bCol1.value().slice();
+        vkIn.mv0To1 = bMv01.value().slice();
+        vkIn.mv1To0 = bMv10.value().slice();
+        for (auto b : {cynfi::Backend::Analytical, cynfi::Backend::GpuFp16, cynfi::Backend::GpuCoopMat,
+                       cynfi::Backend::GpuCoopVec}) {
+            if (b == cynfi::Backend::GpuCoopMat && !(caps.canUseCoopMat16x16x16 && caps.coopMatSupportsFp16Accum)) continue;
+            if (b == cynfi::Backend::GpuCoopVec && !inlineCompat.coopVec.supported) continue;
+            CAPTURE(cynfi::backendName(b));
+            REQUIRE(vkSess.setBackend(b).ok());
+            REQUIRE(cynfi::vk::submitOneShot(dev.ctx, dev.computeQueue, dev.commandPool, [&](VkCommandBuffer cmd) {
+                CHECK(vkSess.recordGenerateFrame(cmd, vkIn, {c.mode, c.fraction}, bOutRes.value().slice()).ok());
+            }).ok());
+            auto out = downloadVecFromGpu<cynfi::Float4>(dev, bOutRes.value().slice(), N);
+            REQUIRE(out.ok());
+            const double d = maxAbsColorDiff(out.value(), b == cynfi::Backend::Analytical ? cpuAna : cpuNeural);
+            std::cout << "  Parity [" << c.name << "] " << cynfi::backendName(b) << ": maxAbsDiff=" << d << "\n";
+            CHECK(d < 5e-3);
+            uint32_t black = 0;
+            for (const auto& p : out.value()) black += (p.r < 0.05f) ? 1u : 0u;
+            CHECK(black == 0u);
+        }
+        auto aux = downloadVecFromGpu<cynfi::WarpAuxPixel>(dev, vkSess.lastWarpAuxBuffer(), N);
+        REQUIRE(aux.ok());
+        uint32_t holes = 0;
+        for (const auto& a : aux.value()) holes += (a.valid0 < 0.5f && a.valid1 < 0.5f) ? 1u : 0u;
+        CHECK(holes > 40u * H); // wider than the 32 px reach
+    }
+    checkNoValidationErrors(dev);
+}
+
 TEST_CASE("Vulkan blend backends match the CPU for every preset and hidden width") {
     auto devRes = makeTestDevice();
     INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));

@@ -307,6 +307,25 @@ public void mainWarpGather(uint3 tid : SV_DispatchThreadID) {
     aux.flowMag = max(s0.flowMag, s1.flowMag);
     aux.photoW  = max(s0.photoW, s1.photoW);
 
+    if (s0.valid < 0.5 && s1.valid < 0.5) {
+        // Neither frame covers this pixel: leave in both colours what the frames show where the pixel's
+        // own motion comes from, clamped to the frame (past a border: the border, continued). Last
+        // resort of cynfiGatherWideBackgroundFill, whose reach is 32 px. Same as warp.cpp.
+        bool isExtrap = (pcGather.isExtrap != 0u);
+        bool hasPrev = (pcGather.hasPrevMv != 0u);
+        uint w = pcGather.width, h = pcGather.height;
+        float2 d1 = warpDisplacement(gFlow01In, gFlow10In, gPrevMv10In, w, h, x, y, true, isExtrap, hasPrev,
+                                     pcGather.fraction);
+        float3 c = sampleColorBilinear(gSrcCol1, w, h, float(x) - d1.x, float(y) - d1.y).xyz;
+        if (!isExtrap) {
+            float2 d0 = warpDisplacement(gFlow01In, gFlow10In, gPrevMv10In, w, h, x, y, false, isExtrap, hasPrev,
+                                         pcGather.fraction);
+            c = lerp(sampleColorBilinear(gSrcCol0, w, h, float(x) - d0.x, float(y) - d0.y).xyz, c, pcGather.fraction);
+        }
+        s0.color = c;
+        s1.color = c;
+    }
+
     CynfiBaseVisibility vis = cynfiBaseVisibility(aux, pcGather.fraction, pcGather.isExtrap,
                                                   pcGather.depthOcclusionEps);
     gOutWarp0[qIdx] = float4(s0.color, vis.visM);

@@ -474,3 +474,62 @@ TEST_CASE("Streaming frame IDs reuse the luma pyramid without changing the outpu
     CHECK(plain.value().pyramidBuildCount() == 6u);
     CHECK(streamed.value().pyramidBuildCount() == 4u); // 2 for the first pair, then 1 per new frame
 }
+
+TEST_CASE("Extrapolation continues the frame edge past the reach of the wide fill (no black band)") {
+    constexpr uint32_t W = 960, H = 64, N = W * H;
+    // Smooth, never close to black: a black output pixel can only be an unfilled hole.
+    const auto world = [](float x, float y) {
+        const float v = 0.35f + 0.10f * std::sin(x * 0.05f) + 0.08f * std::sin(y * 0.07f + x * 0.011f);
+        return cynfi::Float4{v, 0.9f * v, 0.8f * v, 1.0f};
+    };
+    struct Case { float pan; float dt; };
+    // The band is |pan| * dt wide; the wide fill reaches 32 px.
+    for (const Case c : {Case{100.0f, 0.5f}, Case{130.0f, 0.5f}, Case{-130.0f, 0.75f}, Case{130.0f, 1.0f}}) {
+        CAPTURE(c.pan);
+        CAPTURE(c.dt);
+        std::vector<cynfi::Float4> c0(N), c1(N), out(N);
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                c0[y * W + x] = world(static_cast<float>(x), static_cast<float>(y));
+                c1[y * W + x] = world(static_cast<float>(x) - c.pan, static_cast<float>(y));
+            }
+        }
+        const std::vector<float> depth(N, 0.5f);
+        const std::vector<cynfi::Float2> m01(N, {c.pan, 0.0f}), m10(N, {-c.pan, 0.0f});
+        cynfi::CpuFrameInputs in{};
+        in.width = W;
+        in.height = H;
+        in.color0 = c0;
+        in.color1 = c1;
+        in.depth0 = depth;
+        in.depth1 = depth;
+        in.mv0To1 = m01;
+        in.mv1To0 = m10;
+
+        cynfi::CpuNfiSessionCreateInfo info{};
+        info.config.warp.extrapMaxSafeFlowPx = 1000.0f; // the guardrail would hide the band
+        auto s = cynfi::CpuNfiSession::create(info);
+        REQUIRE(s.ok());
+        cynfi::FrameGenerateDiagnostics diag{};
+        REQUIRE(s.value().generateFrame(in, {cynfi::GenerationMode::Extrapolation, c.dt}, out, &diag).ok());
+        REQUIRE_FALSE(diag.usedSceneCutFallback);
+        REQUIRE_FALSE(diag.usedExtrapGuardrail);
+
+        const uint32_t band = static_cast<uint32_t>(std::fabs(c.pan) * c.dt);
+        uint32_t black = 0;
+        float worst = 0.0f;
+        for (uint32_t y = 0; y < H; ++y) {
+            const uint32_t edge = (c.pan > 0.0f) ? 0u : W - 1u;
+            for (uint32_t i = 0; i < W; ++i) {
+                if (out[y * W + i].r < 0.05f) ++black;
+            }
+            // Out of the wide fill's reach: the source edge, continued along the motion.
+            for (uint32_t i = 0; i + 34u < band; ++i) {
+                const uint32_t x = (c.pan > 0.0f) ? i : W - 1u - i;
+                worst = std::max(worst, std::fabs(out[y * W + x].r - c1[y * W + edge].r));
+            }
+        }
+        CHECK(black == 0u);
+        CHECK(worst < 1e-3f);
+    }
+}
