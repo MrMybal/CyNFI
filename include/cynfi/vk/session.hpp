@@ -248,7 +248,9 @@ public:
     [[nodiscard]] Status recordSceneCutStatsReadback(VkCommandBuffer cmd, BufferSlice dst) const;
     [[nodiscard]] static Result<SceneCutStats> decodeSceneCutStats(const void* data, uint64_t bytes);
 
-    // Diagnostics: buffers of the last recorded passes (valid until the session is destroyed).
+    // Diagnostics: buffers of the last recorded passes (valid until the session is destroyed). The next
+    // recordPrepareFlow / recordSynthesizeFrame reuses the memory of the warped colours for its own
+    // intermediates: read them after a recordSynthesizeFrame and before the next record* call.
     // The w channels of the warped colours are not alpha: warp0.w is the analytical blend weight of
     // warp1, warp1.w the depth of the visible surface or -1 where neither stream covers the pixel.
     [[nodiscard]] BufferSlice           lastFlow0To1Buffer() const noexcept;

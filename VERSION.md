@@ -16,6 +16,7 @@ Speed (RTX 3090, 1080p, `Balanced`, `Auto` backend: 7.0 ms per generated frame b
 - Warp resolve and gather merged into one pass, without the intermediate per-pixel buffers; the blend reads its visibility and depth neighborhoods from the warped colors.
 - Photometric search preloads its window on the CPU and the GPU.
 - Vulkan frame streaming: `VkFrameInputs::frameId0` / `frameId1` (optional, like the CPU session's) let `recordPrepareFlow` keep the luminance pyramid of the previous frame instead of building it again (flow stage at 1080p: 0.83 ms without IDs, 0.79 ms with them). `pyramidBuildCount()` reports the pyramids recorded.
+- Vulkan session memory without networks: 106 bytes per pixel instead of 130 (1080p: 220 MB instead of 270 MB). Raw flow and splat keys use the memory of the warped colors. Same results, same speed.
 
 Fixes:
 
@@ -26,6 +27,7 @@ To check when upgrading:
 
 - In a hole (neither frame covers the pixel) `lastWarp0Buffer()` / `lastWarp1Buffer()` hold that last-resort color instead of black; the hole is still marked by -1 in `lastWarp1Buffer()`'s fourth channel. The other pixels are unchanged.
 - The luminance fields of `SceneCutStats` / `CynfiSceneCutGpuResult` are averages of that limited luminance. Pairs whose 1/16 luminance stays below the limit report the same values as before.
+- The memory of `lastWarp0Buffer()` / `lastWarp1Buffer()` holds intermediates during the next `recordPrepareFlow` / `recordSynthesizeFrame`: read them (or train from them) after a `recordSynthesizeFrame` and before the next `record*` call.
 - `VkNfiSession::kSceneCutStatsBytes` is 36 (was 32) and `CynfiSceneCutGpuResult` ends with `exposureScale`.
 - The fourth channel of `lastWarp0Buffer()` / `lastWarp1Buffer()` is no longer alpha: analytical visibility, and visible depth (-1 for a hole).
 - 20 SPIR-V programs: `warp_resolve_win` no longer exists. Hosts that ship the SPIR-V must rebuild all of it.

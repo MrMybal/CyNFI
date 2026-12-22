@@ -230,15 +230,25 @@ struct VkNfiSession::Impl : cynnl::HostAllocated {
 
     GpuBuffer f01_16, f01_8, f01_4;
     GpuBuffer f10_16, f10_8, f10_4;
-    GpuBuffer rawFlow01, rawFlow10;
     GpuBuffer flow01, flow10;
     GpuBuffer photoW0, photoW1;
     GpuBuffer fbErr0, fbErr1;
 
-    GpuBuffer zKey0, zKey1;
     GpuBuffer winIdx0, winIdx1; // unique splat winner (source pixel index) per target pixel
     GpuBuffer warp0, warp1;
     GpuBuffer warpAux;
+    // The warped colours are the largest working buffers and are only live from the gather to the blend.
+    // Before that they lend their memory to the flow recordPrepareFlow hands to its consistency gate
+    // (rawFlow), then to the splat keys (zKey), dead once the winners are known. The winners cannot
+    // move in too: the gather reads them while it writes the colours (interleaved with the colours, they
+    // make the splat atomics 1.5x slower).
+    BufferSlice rawFlow01() const noexcept { return pixelSlice(warp0, sizeof(Float2)); }
+    BufferSlice rawFlow10() const noexcept { return pixelSlice(warp1, sizeof(Float2)); }
+    BufferSlice zKey0() const noexcept { return pixelSlice(warp0, sizeof(uint32_t)); }
+    BufferSlice zKey1() const noexcept { return pixelSlice(warp1, sizeof(uint32_t)); }
+    BufferSlice pixelSlice(const GpuBuffer& b, VkDeviceSize elemBytes) const noexcept {
+        return b.slice(0, static_cast<VkDeviceSize>(width) * height * elemBytes);
+    }
 
     // Training scratch buffers (allocated only when enableTraining == true).
     // The logits live in VkNetwork::trainOutputsBuffer() (split training API).
@@ -654,8 +664,6 @@ Result<VkNfiSession> VkNfiSession::create(const VkContext& ctx, const VkNfiSessi
     if (auto st = allocDev(impl->f10_8, N8 * sizeof(Float2)); chk(st)) return st;
     if (auto st = allocDev(impl->f10_4, N4 * sizeof(Float2)); chk(st)) return st;
 
-    if (auto st = allocDev(impl->rawFlow01, N * sizeof(Float2)); chk(st)) return st;
-    if (auto st = allocDev(impl->rawFlow10, N * sizeof(Float2)); chk(st)) return st;
     if (auto st = allocDev(impl->flow01, N * sizeof(Float2)); chk(st)) return st;
     if (auto st = allocDev(impl->flow10, N * sizeof(Float2)); chk(st)) return st;
     if (auto st = allocDev(impl->photoW0, N * sizeof(float)); chk(st)) return st;
@@ -663,8 +671,6 @@ Result<VkNfiSession> VkNfiSession::create(const VkContext& ctx, const VkNfiSessi
     if (auto st = allocDev(impl->fbErr0, N * sizeof(float)); chk(st)) return st;
     if (auto st = allocDev(impl->fbErr1, N * sizeof(float)); chk(st)) return st;
 
-    if (auto st = allocDev(impl->zKey0, N * sizeof(uint32_t)); chk(st)) return st;
-    if (auto st = allocDev(impl->zKey1, N * sizeof(uint32_t)); chk(st)) return st;
     if (auto st = allocDev(impl->winIdx0, N * sizeof(uint32_t)); chk(st)) return st;
     if (auto st = allocDev(impl->winIdx1, N * sizeof(uint32_t)); chk(st)) return st;
     if (auto st = allocDev(impl->warp0, N * sizeof(Float4)); chk(st)) return st;
@@ -984,15 +990,15 @@ Status VkNfiSession::recordPrepareFlow(VkCommandBuffer cmd,
         return I.run(I.kFlowFuse, cmd, bufs, pc, divUp(W, 16u), divUp(H, 16u));
     };
     if (auto st = fuse(inputs.color0, inputs.color1, inputs.depth0, inputs.depth1,
-                       inputs.mv0To1, hasMv01, I.f01_4.slice(), I.rawFlow01.slice(), I.photoW0.slice()); !st.ok()) return st;
+                       inputs.mv0To1, hasMv01, I.f01_4.slice(), I.rawFlow01(), I.photoW0.slice()); !st.ok()) return st;
     if (auto st = fuse(inputs.color1, inputs.color0, inputs.depth1, inputs.depth0,
-                       inputs.mv1To0, hasMv10, I.f10_4.slice(), I.rawFlow10.slice(), I.photoW1.slice()); !st.ok()) return st;
+                       inputs.mv1To0, hasMv10, I.f10_4.slice(), I.rawFlow10(), I.photoW1.slice()); !st.ok()) return st;
     ctx.barrierComputeToCompute(cmd);
 
     // 2C: Bidirectional Consistency Gate
     {
         const std::array<BufferSlice, 8> bufs = {
-            I.rawFlow01.slice(), I.rawFlow10.slice(),
+            I.rawFlow01(), I.rawFlow10(),
             I.safeSlice(inputs.mv0To1), I.safeSlice(inputs.mv1To0),
             I.photoW0.slice(), I.photoW1.slice(),
             I.flow01.slice(), I.flow10.slice()
@@ -1047,7 +1053,7 @@ Status VkNfiSession::recordSynthesizeFrame(VkCommandBuffer cmd,
 
     // 3A: Clear Z keys (1D dispatch folded above maxComputeWorkGroupCount[0])
     {
-        const std::array<BufferSlice, 4> bufs = {I.zKey0.slice(), I.zKey1.slice(), I.winIdx0.slice(), I.winIdx1.slice()};
+        const std::array<BufferSlice, 4> bufs = {I.zKey0(), I.zKey1(), I.winIdx0.slice(), I.winIdx1.slice()};
         if (auto st = I.runLinear(I.kWarpClear, cmd, bufs, ClearPC{N}, divUp(N, 256u)); !st.ok()) return st;
     }
     ctx.barrierComputeToCompute(cmd);
@@ -1063,7 +1069,7 @@ Status VkNfiSession::recordSynthesizeFrame(VkCommandBuffer cmd,
             I.flow01.slice(), I.flow10.slice(),
             I.safeSlice(inputs.mvPrev1To0), I.safeSlice(hasDepth ? depthSlice : BufferSlice{}),
             s1 ? I.fbErr1.slice() : I.fbErr0.slice(),
-            s1 ? I.zKey1.slice() : I.zKey0.slice(),
+            s1 ? I.zKey1() : I.zKey0(),
             s1 ? I.winIdx1.slice() : I.winIdx0.slice()
         };
         const WarpSplatPC pc{W, H, hasDepth ? 1u : 0u, isExtrap, streamIdx, hasPrevMv ? 1u : 0u, frac, 0u};

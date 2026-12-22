@@ -858,6 +858,24 @@ TEST_CASE("Vulkan streaming frame IDs reuse the luma pyramid without changing th
     checkNoValidationErrors(dev);
 }
 
+TEST_CASE("Vulkan session working memory per pixel") {
+    auto devRes = makeTestDevice();
+    INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));
+    REQUIRE(devRes.ok());
+    auto& dev = *devRes.value();
+    cynfi::vk::VkNfiSessionCreateInfo si{};
+    si.shaderSource = dev.nfiSource();
+    si.width = 1920;
+    si.height = 1080;
+    auto sess = cynfi::vk::VkNfiSession::create(dev.ctx, si);
+    REQUIRE(sess.ok());
+    const double perPixel = static_cast<double>(sess.value().allocatedDeviceMemoryBytes()) / (1920.0 * 1080.0);
+    std::cout << "  Session memory: " << perPixel << " bytes per pixel\n";
+    // Full resolution: flow 16, photometric weight 8, FB error 8, splat winners 8, warped colours 32,
+    // aux 32; pyramids 2. Raw flow and splat keys live in the warped colours' memory.
+    CHECK(perPixel < 107.0);
+}
+
 TEST_CASE("Vulkan CPU vs GPU parity: scene-cut statistics with a very bright source") {
     auto devRes = makeTestDevice();
     INFO("device creation: " << (devRes.ok() ? std::string("ok") : devRes.status().message));

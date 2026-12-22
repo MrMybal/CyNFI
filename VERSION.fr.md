@@ -16,6 +16,7 @@ Vitesse (RTX 3090, 1080p, `Balanced`, backend `Auto` : 7,0 ms par image génér�
 - Résolution et collecte de la reprojection fusionnées en une passe, sans les tampons intermédiaires par pixel ; le mélange lit ses voisinages de visibilité et de profondeur dans les couleurs reprojetées.
 - La recherche photométrique précharge sa fenêtre, sur CPU et GPU.
 - Suite d’images Vulkan : `VkFrameInputs::frameId0` / `frameId1` (facultatifs, comme ceux de la session CPU) permettent à `recordPrepareFlow` de garder la pyramide de luminance de l’image précédente au lieu de la reconstruire (étape du flot en 1080p : 0,83 ms sans identifiants, 0,79 ms avec). `pyramidBuildCount()` donne le nombre de pyramides enregistrées.
+- Mémoire d’une session Vulkan sans réseau : 106 octets par pixel au lieu de 130 (1080p : 220 Mo au lieu de 270 Mo). Le flot brut et les clés de reprojection utilisent la mémoire des couleurs reprojetées. Mêmes résultats, même vitesse.
 
 Corrections :
 
@@ -26,6 +27,7 @@ Corrections :
 
 - Dans un trou (aucune des deux images ne couvre le pixel), `lastWarp0Buffer()` / `lastWarp1Buffer()` contiennent cette couleur de dernier recours au lieu du noir ; le trou reste marqué par -1 dans le quatrième canal de `lastWarp1Buffer()`. Les autres pixels sont inchangés.
 - Les champs de luminance de `SceneCutStats` / `CynfiSceneCutGpuResult` sont des moyennes de cette luminance limitée. Une paire dont la luminance au 1/16 reste sous la limite donne les mêmes valeurs qu’avant.
+- La mémoire de `lastWarp0Buffer()` / `lastWarp1Buffer()` contient des données intermédiaires pendant les `recordPrepareFlow` / `recordSynthesizeFrame` suivants : lisez ces tampons (ou entraînez à partir d’eux) après un `recordSynthesizeFrame` et avant l’appel `record*` suivant.
 - `VkNfiSession::kSceneCutStatsBytes` vaut 36 (au lieu de 32) et `CynfiSceneCutGpuResult` se termine par `exposureScale`.
 - Le quatrième canal de `lastWarp0Buffer()` / `lastWarp1Buffer()` n’est plus un alpha : visibilité analytique, et profondeur visible (-1 pour un trou).
 - 20 programmes SPIR-V : `warp_resolve_win` n’existe plus. Un hôte qui distribue le SPIR-V doit tout recompiler.
