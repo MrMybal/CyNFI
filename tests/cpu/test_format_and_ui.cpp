@@ -11,6 +11,19 @@
 
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 TEST_CASE("Format .cynfi serialization round-trip and CRC32 corruption checks") {
     cynfi::NfiModelPackage pkg{};
@@ -65,6 +78,85 @@ TEST_CASE("Format .cynfi serialization round-trip and CRC32 corruption checks") 
     CHECK(fileRes.value().extrapNetwork.has_value());
     std::error_code ec;
     std::filesystem::remove(tmpPath, ec);
+}
+
+TEST_CASE("Saving replaces a file at once: the previous one is never rewritten, no truncated file is a success") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "cynfi_test_save";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    REQUIRE(fs::create_directories(dir));
+    const fs::path file = dir / "model.cynfi";
+
+    const auto package = [](cynfi::NfiPreset preset, float photoMargin) {
+        cynfi::NfiModelPackage pkg{};
+        pkg.config.preset = preset;
+        pkg.config.opticalFlow.photoMargin = photoMargin;
+        auto net = cynnl::CpuNetwork::create(cynfi::makeNfiNetworkConfig(preset, 3));
+        REQUIRE(net.ok());
+        pkg.interpNetwork = std::move(net.value());
+        return pkg;
+    };
+    const auto oldPkg = package(cynfi::NfiPreset::Tiny, 0.03f), newPkg = package(cynfi::NfiPreset::Balanced, 0.06f);
+    const auto marginOf = [](const fs::path& p) {
+        auto r = cynfi::loadCynfiFile(p);
+        return r.ok() ? r.value().config.opticalFlow.photoMargin : -1.0f; // -1: not a complete model
+    };
+
+    SUBCASE("the previous file is not written to") {
+        // A second name of the previous file: writing in place would change it.
+        const fs::path oldFile = dir / "previous.cynfi";
+        REQUIRE(cynfi::saveCynfiFile(oldPkg, file).ok());
+        fs::create_hard_link(file, oldFile);
+        REQUIRE(cynfi::saveCynfiFile(newPkg, file).ok());
+        CHECK(marginOf(file) == doctest::Approx(0.06f));
+        CHECK(marginOf(oldFile) == doctest::Approx(0.03f));
+
+        const std::vector<cynfi::Float4> black(16 * 16, {0.0f, 0.0f, 0.0f, 1.0f}), white(16 * 16, {1.0f, 1.0f, 1.0f, 1.0f});
+        const fs::path image = dir / "image.ppm", oldImage = dir / "previous.ppm";
+        const auto lastByte = [](const fs::path& p) {
+            std::ifstream ifs(p, std::ios::binary | std::ios::ate);
+            CHECK(ifs.tellg() == std::streamoff{13 + 16 * 16 * 3});
+            ifs.seekg(-1, std::ios::end);
+            return ifs.get();
+        };
+        REQUIRE(cynfi::writePpm(image, black, 16, 16).ok());
+        fs::create_hard_link(image, oldImage);
+        REQUIRE(cynfi::writePpm(image, white, 16, 16).ok());
+        CHECK(lastByte(image) == 255);
+        CHECK(lastByte(oldImage) == 0);
+    }
+    SUBCASE("a failed save returns an error and keeps the previous file") {
+        // A directory cannot be replaced by a file.
+        const fs::path target = dir / "directory.cynfi";
+        REQUIRE(fs::create_directories(target / "content"));
+        CHECK(cynfi::saveCynfiFile(newPkg, target).code == cynfi::StatusCode::IoError);
+        CHECK(fs::is_directory(target / "content"));
+        CHECK(cynfi::saveCynfiFile(newPkg, dir / "missing" / "model.cynfi").code == cynfi::StatusCode::IoError);
+    }
+#ifdef _WIN32
+    SUBCASE("the end of the file cannot be written") {
+        // Another program holds a lock on the last bytes of the new file: like a full disk, only the
+        // last write fails.
+        REQUIRE(cynfi::saveCynfiFile(oldPkg, file).ok());
+        auto bytes = cynfi::serializeCynfiModel(newPkg);
+        REQUIRE(bytes.ok());
+        const DWORD tail = static_cast<DWORD>((bytes.value().size() - 1u) / 4096u * 4096u);
+        const HANDLE h = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+        REQUIRE(h != INVALID_HANDLE_VALUE);
+        REQUIRE(LockFile(h, tail, 0, 1u << 20, 0) != 0);
+        const auto st = cynfi::saveCynfiFile(newPkg, file);
+        CloseHandle(h);
+        INFO("save: " << (st.ok() ? std::string("ok") : st.message));
+        CHECK(marginOf(file) == doctest::Approx(st.ok() ? 0.06f : 0.03f));
+    }
+#endif
+    uint32_t temporaries = 0;
+    for (const auto& e : fs::directory_iterator(dir)) temporaries += (e.path().extension() == ".tmp") ? 1u : 0u;
+    CHECK(temporaries == 0u);
+    fs::remove_all(dir, ec);
 }
 
 TEST_CASE("Softmax 3x3 refinement kernel strict energy conservation and gamut bounds") {

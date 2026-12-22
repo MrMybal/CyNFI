@@ -67,6 +67,7 @@ struct NfiModelPackage {
 [[nodiscard]] Result<std::vector<uint8_t>> serializeCynfiModel(const NfiModelPackage& pkg);
 [[nodiscard]] Result<NfiModelPackage>      deserializeCynfiModel(std::span<const uint8_t> bytes);
 
+// Replaces `path` at once: on failure the previous file is left as it was.
 [[nodiscard]] Status                  saveCynfiFile(const NfiModelPackage& pkg,
                                                     const std::filesystem::path& path);
 [[nodiscard]] Result<NfiModelPackage> loadCynfiFile(const std::filesystem::path& path);
